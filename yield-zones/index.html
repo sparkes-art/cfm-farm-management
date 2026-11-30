@@ -1,0 +1,335 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<meta charset="utf-8">
+<title>Blackbull Dryland Yield Zones</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an agronomy decision paper for a farm manager
+   IDEA a paddock yield plate: the farm drawn from the picker's own 50 m cells, red earth to green
+   PICTURE the calibrated yield map, coloured live against the breakeven you set
+   COLOUR white ground, ink, Douglas Daly red earth #b5452b, crop green #2e7d3a, amber #d99a00 for marginal
+   TYPE Archivo wide 800 for titles and figures + Archivo
+   LAYOUT laptop: tall map left, controls, totals and block ranking right; phone: title, map, controls, table */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#14120f);--ink:light-dark(#1b1916,#efebe4);--mute:light-dark(#6b655c,#a49d92);--line:light-dark(#e4dfd6,#34302a);--panel:light-dark(#f6f3ee,#1d1a16);--red:light-dark(#b5452b,#d0603f);--grn:light-dark(#2e7d3a,#4fa35a);--amb:light-dark(#d99a00,#e6ae2a);--none:light-dark(#ebe7e0,#26231f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1320px;margin:0 auto}
+h1{font-stretch:112%;font-weight:800;font-size:clamp(28px,3.6vw,44px);line-height:1.05;letter-spacing:-.02em;margin:0 0 10px;max-width:22ch}
+h2{font-stretch:112%;font-weight:800;font-size:22px;letter-spacing:-.01em;margin:0 0 10px}
+.lede{color:var(--mute);max-width:72ch;margin:0}
+.grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:28px;margin-top:22px;align-items:start}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.mapbox{position:relative;border-top:3px solid var(--ink);padding-top:10px}
+.maptabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+button{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:999px;padding:7px 13px;cursor:pointer;min-height:36px}
+button:hover{border-color:var(--ink)}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--amb);outline-offset:2px}
+.fig{position:relative;height:min(78vh,820px);min-height:420px}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:pan-y}
+.fig canvas.drag{cursor:grabbing}
+.zoom{position:absolute;left:8px;top:8px;display:flex;flex-direction:column;gap:6px;z-index:3}
+.zoom button{width:40px;height:40px;min-height:40px;padding:0;border-radius:6px;font-size:20px;font-weight:600;line-height:1;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.zoom button.rs{font-size:12px;font-weight:600}
+#tip{position:absolute;pointer-events:none;background:var(--bg);border:1px solid var(--ink);padding:8px 10px;font-size:13px;line-height:1.4;min-width:170px;z-index:2}
+#tip b{font-size:14px}
+.legend{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--mute);margin-top:8px;flex-wrap:wrap}
+.ramp{height:10px;width:220px;border-radius:2px;position:relative}
+.ramp i{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+.sw{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-1px;margin-right:4px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:16px}
+.ctl{display:grid;gap:14px}
+.ctl label{font-size:14px;font-weight:600;display:block;margin-bottom:6px}
+.be{display:flex;align-items:center;gap:14px}
+.be output{font-stretch:112%;font-weight:800;font-size:34px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.be output small{font-size:15px;font-weight:500;color:var(--mute)}
+input[type=range]{flex:1;accent-color:var(--red);height:36px}
+.pp{display:flex;flex-wrap:wrap;gap:14px 24px}
+.money{display:flex;align-items:center;gap:6px;font-size:16px}
+.money input{font:inherit;font-size:16px;width:5.5em;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums}
+.money span{color:var(--mute);font-size:14px}
+.cost{margin:0 0 22px}
+.cin{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:12px 18px;margin-bottom:14px}
+.cin label{font-size:13px;font-weight:600;display:grid;gap:4px;margin:0}
+.cin .money input{width:5em}
+.csum td{font-size:15px}
+.csum tr.big td{font-size:18px;font-weight:800;font-stretch:112%;border-top:2px solid var(--ink);border-bottom:0}
+.chk{display:flex;gap:8px;align-items:center;font-size:14px}
+.chk input{width:18px;height:18px;accent-color:var(--ink)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(7.2em,1fr));gap:10px;margin:16px 0}
+.kpi{border-top:3px solid var(--k,var(--ink));padding-top:6px}
+.kpi b{display:block;font-stretch:112%;font-weight:800;font-size:clamp(22px,2.4vw,30px);font-variant-numeric:tabular-nums;white-space:nowrap}
+.kpi span{font-size:13px;color:var(--mute)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{font-size:12.5px;color:var(--mute);font-weight:600;text-align:right;padding:6px 6px;border-bottom:1px solid var(--ink);white-space:nowrap}
+td{padding:7px 6px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+tfoot td{border-top:1px solid var(--ink);border-bottom:0}
+tbody tr.off td{color:var(--mute)}
+tbody tr.off td:last-child{color:inherit}
+tbody tr{cursor:pointer}
+tbody tr:hover,tbody tr.sel{background:color-mix(in srgb,var(--amb) 16%,transparent)}
+.v{font-weight:700;font-size:12.5px;padding:2px 8px;border-radius:999px;color:#fff}
+.bar{display:inline-block;height:8px;background:var(--grn);border-radius:1px;vertical-align:middle;margin-right:6px}
+.notes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;border-top:3px solid var(--ink);padding-top:18px}
+@media(max-width:900px){.notes{grid-template-columns:minmax(0,1fr)}}
+.notes p,.notes li{font-size:15px;color:var(--ink)}
+.notes ul{padding-left:18px;margin:6px 0}
+.small{font-size:13px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.fig{height:72vh}}
+</style>
+
+<div class="band"><div class="wrap">
+  <h1>At a 2.9–3.4 b/ha breakeven, only the best 300–500 ha of dryland pays in an average season</h1>
+  <p class="lede">Four seasons (2023–2026) of John Deere picker data, calibrated to ginned bales for each field and season, gridded into 50 m cells and scored against the farm's dryland average each year. Set your breakeven and season outlook. The map, totals and ranking update together. Irrigated pivots and Bradens are excluded.</p>
+
+  <div class="grid">
+    <div class="mapbox">
+      <div class="maptabs" id="views" role="group" aria-label="Map view"></div>
+      <div class="fig" id="fig"><canvas id="cv" aria-label="Dryland yield map of Blackbull. Scroll or pinch to zoom, drag to pan."></canvas><div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zrs" class="rs" aria-label="Reset view">Fit</button></div><div id="tip" hidden></div></div>
+      <div class="legend" id="legend"></div>
+    </div>
+
+    <div>
+      <div class="panel ctl">
+        <div class="pp">
+          <div><label id="pkl">Picker</label><div class="seg" id="pick" role="group" aria-labelledby="pkl"><button data-p="keep">Keep picker</button><button data-p="sell">Sell picker</button></div></div>
+          <div><label for="price">Lint price</label><div class="money">$<input type="number" id="price" value="670" min="400" max="1000" step="5" inputmode="numeric"><span>/bale</span></div></div>
+        </div>
+        <div>
+          <label for="be">Breakeven yield</label>
+          <div class="be"><input type="range" id="be" min="0.8" max="5" step="0.01" value="2.92"><output id="beo">2.92 <small>bales/ha</small></output></div>
+          <div class="small" id="bed"></div>
+        </div>
+        <div>
+          <label id="scl">Season outlook (farm dryland average)</label>
+          <div class="seg" id="scen" role="group" aria-labelledby="scl"></div>
+        </div>
+        <div><div class="chk"><input type="checkbox" id="mrg"><label for="mrg" style="margin:0;font-weight:500">Plant marginal paddocks (their area at or above breakeven)</label></div><div class="small" id="mrgn" style="margin:4px 0 0 26px"></div></div>
+        <div class="chk"><input type="checkbox" id="min2"><label for="min2" style="margin:0;font-weight:500">Only count cells with 2+ seasons of data</label></div>
+      </div>
+
+      <div class="kpis" id="kpis"></div>
+
+      <div class="panel cost">
+        <h2 style="margin-bottom:12px">Funding for whole paddocks vs budget</h2>
+        <div class="cin">
+          <label>Working capital<span class="money">$<input type="number" id="wc" value="1500" min="0" step="50" inputmode="numeric"><span>/ha</span></span></label>
+          <label>Lime rate<span class="money"><input type="number" id="lt" value="4" min="0" step="0.5" inputmode="decimal"><span>t/ha</span></span></label>
+          <label>Lime price<span class="money">$<input type="number" id="lp" value="120" min="0" step="5" inputmode="numeric"><span>/t</span></span></label>
+          <label>Budgeted area<span class="money"><input type="number" id="bud" value="250" min="0" step="5" inputmode="numeric"><span>ha</span></span></label>
+        </div>
+        <div class="csum scroll"><table><tbody id="costb"></tbody></table></div>
+        <p class="small" id="costn" style="margin:8px 0 0"></p>
+      </div>
+
+      <h2>Blocks ranked by expected yield</h2>
+      <div class="scroll"><table id="tbl"><thead><tr><th>Block</th><th>ha</th><th>Seasons</th><th>Index</th><th>Exp. b/ha</th><th>Plant ha</th><th>b/ha on it</th><th>Share</th><th>Call</th></tr></thead><tbody></tbody><tfoot></tfoot></table></div>
+      <p class="small">Index is the block's yield relative to the farm dryland average, averaged over the seasons it grew cotton (1.00 = average). Expected yield = index × season outlook. Call is for the paddock as a whole: plant if its expected yield is at or above breakeven, marginal if within 15% below it, drop below that. Drop paddocks aren't planted at all. In plant paddocks, and in marginal paddocks when switched on, only the 50 m cells expected to reach breakeven are planted. Plant ha and b/ha on it are those cells. Breakevens are your budget figures (keep picker 3.13, sell picker 3.61 b/ha at $625). Bale-based costs such as ginning, cartage and levies don't fall as price rises, so the $670 figures are slightly optimistic. Click a row to find it on the map.</p>
+    </div>
+  </div>
+</div></div>
+
+<div class="band"><div class="wrap notes">
+  <div>
+    <h2>How the numbers were built</h2>
+    <ul>
+      <li><b>Monitor was logging seed cotton.</b> The display's turnout was fixed at 40% and logged t/ha matched module weights, not lint. JD's logged area matched picked area within 2% in most fields.</li>
+      <li><b>Calibration.</b> For every field and season, each point's yield is scaled so the cleaned map averages exactly to that field's ginned bales/ha (227 kg bales). This keeps the pattern within the field and ties the level to what was ginned.</li>
+      <li><b>Cleaning.</b> 4.8 million points. Removed: speeds outside ±40% of the field median, turns and 4 points either side of them, the first 8 points after a pass start (fill delay) and the last 3 before a stop, and yields more than 3 MADs from the field median (log scale). 86% of points kept.</li>
+      <li><b>Season normalising.</b> Each cell's yield is divided by that season's ginned dryland farm average (3.66, 1.85, 1.81, 1.67 b/ha). A paddock that only grew in 2023 isn't flattered by the good year.</li>
+      <li><b>Repeatability.</b> Cell rankings correlate r = 0.42–0.52 between seasons. The pattern holds, but rotation, plant date and rainfall move it. Weight blocks with 3 seasons above those with 1.</li>
+    </ul>
+    <h2 style="margin-top:20px">Watch-outs</h2>
+    <ul>
+      <li>The <b>2023 export</b> only holds the Bogholes and Broken Windmill (dryland). Sabi, Airstrip, Mahogany Jarra, House Mahogany trials, Yard East Buffel, Quarry and North Top/Middle had no JD data. Re-export them if they exist in Operations Center.</li>
+      <li><b>Bradens is excluded.</b> Its 2023 cotton was ginned together with the irrigated pivots, so its yields can't be separated reliably.</li>
+      <li><b>2024 Boghole 2</b> shows a 55% turnout in the gin sheet, which is implausible. Bales were used as recorded.</li>
+      <li><b>2024 Mahogany Jarra and Yard East Jarra</b> were only 75% and 65% logged. Calibration used yield per logged hectare, so the gaps don't bias them.</li>
+      <li>Cadell and Quarry have one season each. Black Bull 1–4 have only the two weaker seasons, 2025–26.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>Calibration by field and season</h2>
+    <div class="scroll"><table id="cal"><thead><tr><th>Season</th><th>Gin field</th><th>Picked ha</th><th>Logged</th><th>Gin ÷ JD seed</th><th>Turnout</th><th>Gin b/ha</th></tr></thead><tbody></tbody></table></div>
+    <p class="small">Gin ÷ JD seed is module weight divided by the monitor's seed-cotton estimate. 1.00 means the picker was spot on. Source: BB Cotton Picking Summary 2026 (sheets 2023–2026) and Operations Center harvest shapefiles exported 30 Nov 2026.</p>
+  </div>
+</div></div>
+
+<script>
+{
+const META={"blocks": ["Airstrip", "Black Bull 1", "Black Bull 2", "Black Bull 3", "Black Bull 4", "Black Bull 5", "Boghole 1", "Boghole 2", "Boghole 3", "Broken Windmill", "Cadell", "House Mahogany", "Leuceana", "Mahogany Jarra", "Quarry", "Sabi", "Tree Trial", "Yard East Buffel", "Yard East Jarra"], "farm": {"2023": 3.656, "2024": 1.85, "2025": 1.807, "2026": 1.674}, "cal": [[2023, "Boghole 1, 2, 3", 377.1, 0.92, 0.88, 0.383, 3.13], [2023, "Broken Windmill", 258.4, 0.99, 0.73, 0.396, 2.21], [2024, "Airstrip", 103.2, 0.99, 0.92, 0.356, 1.29], [2024, "Blackbull 5", 188.7, 0.92, 0.83, 0.302, 0.74], [2024, "Boghole 1", 94.2, 1.0, 0.82, 0.363, 1.07], [2024, "Boghole 2", 351.9, 0.91, 0.56, 0.552, 0.89], [2024, "Boghole 3", 134.7, 0.82, 1.23, 0.335, 1.37], [2024, "House Mahogany", 74.0, 0.99, 1.23, 0.403, 3.14], [2024, "Mahogany Jarra", 137.5, 0.75, 1.57, 0.358, 3.94], [2024, "Sabie", 164.5, 0.97, 0.83, 0.378, 3.43], [2024, "Tree Trial", 14.0, 1.0, 1.52, 0.367, 1.31], [2024, "Yard East Buffel", 160.1, 1.0, 0.9, 0.364, 1.7], [2024, "Yard East Jarra", 252.0, 0.65, 0.89, 0.388, 2.37], [2025, "Black Bull 1", 40.5, 1.0, 1.02, 0.396, 2.48], [2025, "Black Bull 2", 95.7, 1.0, 1.18, 0.374, 1.71], [2025, "Black Bull 3", 165.5, 1.0, 1.05, 0.371, 2.1], [2025, "Black Bull 4", 136.8, 1.0, 1.14, 0.366, 1.83], [2025, "Black Bull 5", 132.5, 1.0, 1.15, 0.369, 2.26], [2025, "Boghole 3", 122.1, 1.0, 1.45, 0.373, 1.25], [2025, "Broken Windmill", 223.4, 1.0, 0.78, 0.402, 0.94], [2025, "Cadell", 226.0, 1.0, 1.0, 0.38, 0.46], [2025, "Leuceana", 14.1, 1.0, 1.1, 0.381, 1.36], [2025, "Mahogany Jarra & House M", 206.4, 1.0, 1.07, 0.362, 2.33], [2025, "Quarry", 58.8, 1.0, 1.25, 0.375, 1.27], [2025, "Sabi & Airstrip", 259.9, 1.0, 1.12, 0.395, 3.8], [2025, "Tree Trial (Single Skip)", 14.0, 1.0, 1.15, 0.369, 2.13], [2025, "Yard East Buffel", 122.34, 1.0, 1.11, 0.387, 1.94], [2025, "Yard East Jarra", 198.9, 1.0, 1.37, 0.393, 1.22], [2026, "Black Bull 1", 36.2, 1.0, 0.99, 0.393, 2.54], [2026, "Black Bull 2", 75.0, 1.0, 1.01, 0.393, 1.49], [2026, "Black Bull 3", 140.3, 1.0, 1.08, 0.397, 1.87], [2026, "Black Bull 4", 82.1, 1.0, 1.13, 0.388, 0.92], [2026, "Black Bull 5", 94.7, 1.0, 1.04, 0.391, 1.36], [2026, "House Mahogany", 195.3, 1.0, 1.03, 0.381, 1.75], [2026, "Leuceana", 19.7, 1.0, 1.28, 0.429, 1.1], [2026, "Sabi & Airstrip", 244.0, 1.0, 1.02, 0.389, 2.05], [2026, "Tree Trial", 17.6, 1.0, 0.9, 0.427, 3.39], [2026, "Yard East Buffel", 92.8, 1.0, 0.89, 0.405, 0.95]], "w": 185, "h": 264};
+const SEAS=[2023,2024,2025,2026], FARM=META.farm, C=50;
+const SCEN=[["Poor year",1.67],["Average",2.25],["Good year",3.66]];
+const VIEWS=[["exp","Expected yield"],["call","Plant call"],["cons","Consistency"],...SEAS.map(s=>[String(s),String(s)])];
+const IDX=new Map();let cells20=[];const IDX20=new Map();
+const mkCell=r=>{const y=r.slice(3).map(v=>v<0?null:v/100);const ix=y.map((v,i)=>v==null?null:v/FARM[SEAS[i]]).filter(v=>v!=null);return {x:r[0],y:r[1],b:r[2],ys:y,n:ix.length,idx:ix.reduce((a,b)=>a+b,0)/ix.length,above:ix.filter(v=>v>1).length}};
+const BASE={keep:3.13,sell:3.61},BASEP=625;
+const BCALL=[];
+let st={wc:1500,lt:4,lp:120,bud:250,marg:false,pick:'keep',price:670,custom:false,be:3.13*625/670,F:2.25,view:"exp",min2:false,sel:-1}, cells=[], blk=[];
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function hex(c){const d=document.createElement('div');d.style.color=c;document.body.appendChild(d);const m=getComputedStyle(d).color.match(/\d+/g).map(Number);d.remove();return m}
+let COL={};
+function readCols(){COL={red:hex(css('--red')),grn:hex(css('--grn')),amb:hex(css('--amb')),mid:hex(css('--none')),none:hex(css('--none'))}}
+const mix=(a,b,t)=>a.map((v,i)=>Math.round(v+(b[i]-v)*t));
+const rgb=a=>`rgb(${a[0]},${a[1]},${a[2]})`;
+function divColor(v,be){ // red below, green above, pale at breakeven
+  const pale=[236,232,222];
+  if(v<be){const t=Math.min(1,(be-v)/(be*0.6));return mix(pale,COL.red,0.25+0.75*t)}
+  const t=Math.min(1,(v-be)/(be*0.8));return mix(pale,COL.grn,0.25+0.75*t)}
+function cellCall(e){return e>=st.be?2:e>=0.85*st.be?1:0}
+
+fetch('cells.json').then(r=>r.json()).then(raw=>{
+  cells=raw.map(r=>{const y=r.slice(3).map(v=>v<0?null:v/100);const ix=y.map((v,i)=>v==null?null:v/FARM[SEAS[i]]).filter(v=>v!=null);
+    return {x:r[0],y:r[1],b:r[2],ys:y,n:ix.length,idx:ix.reduce((a,b)=>a+b,0)/ix.length,above:ix.filter(v=>v>1).length}});
+  blk=META.blocks.map((name,i)=>{const cs=cells.filter(c=>c.b===i);return {i,name,cs,ha:cs.length*.25,
+    cx:cs.reduce((a,c)=>a+c.x,0)/cs.length,cy:cs.reduce((a,c)=>a+c.y,0)/cs.length,
+    seas:SEAS.filter((s,k)=>cs.filter(c=>c.ys[k]!=null).length>cs.length*.2).length,
+    idx:cs.reduce((a,c)=>a+c.idx,0)/cs.length}});
+  cells.forEach(c=>IDX.set(c.x+','+c.y,c));
+  init();
+}).catch(()=>{$('fig').innerHTML='<p class="small" style="padding:20px">Could not load the cell data.</p>'});
+
+function init(){
+  readCols();
+  $('views').innerHTML=VIEWS.map(([k,l])=>`<button data-v="${k}" aria-pressed="${k===st.view}">${l}</button>`).join('');
+  $('scen').innerHTML=SCEN.map(([l,f])=>`<button data-f="${f}" aria-pressed="${f===st.F}">${l} · ${f.toFixed(2)}</button>`).join('');
+  $('views').onclick=e=>{const v=e.target.dataset.v;if(v){st.view=v;update()}};
+  $('scen').onclick=e=>{const f=e.target.dataset.f;if(f){st.F=+f;update()}};
+  const setBE=()=>{st.custom=false;st.be=BASE[st.pick]*BASEP/st.price;$('be').value=st.be.toFixed(2);update()};
+  $('pick').onclick=e=>{const p=e.target.dataset.p;if(p){st.pick=p;setBE()}};
+  $('price').oninput=e=>{const v=+e.target.value;if(v>=300&&v<=1500){st.price=v;setBE()}};
+  $('be').oninput=e=>{st.be=+e.target.value;st.custom=true;update()};
+  $('min2').onchange=e=>{st.min2=e.target.checked;update()};
+  $('mrg').onchange=e=>{st.marg=e.target.checked;update()};
+  ['wc','lt','lp','bud'].forEach(k=>{$(k).oninput=e=>{const v=parseFloat(e.target.value);if(isFinite(v)&&v>=0){st[k]=v;update()}}});
+  $('cal').querySelector('tbody').innerHTML=META.cal.map(r=>`<tr><td>${r[0]}</td><td style="text-align:left">${esc(r[1])}</td><td>${(+r[2]).toFixed(1)}</td><td>${Math.round(r[3]*100)}%</td><td>${(+r[4]).toFixed(2)}</td><td>${(r[5]*100).toFixed(1)}%</td><td>${(+r[6]).toFixed(2)}</td></tr>`).join('');
+  new ResizeObserver(draw).observe($('fig'));
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{readCols();draw()});
+  new MutationObserver(()=>{readCols();draw()}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+  update();
+  fetch('cells20.json').then(r=>r.json()).then(raw=>{cells20=raw.map(mkCell);cells20.forEach(c=>IDX20.set(c.x+','+c.y,c));if(V.z>=2.5)draw()}).catch(()=>{});
+}
+
+function update(){
+  document.querySelectorAll('#views button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===st.view));
+  document.querySelectorAll('#scen button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.f===st.F));
+  $('beo').innerHTML=`${st.be.toFixed(2)} <small>bales/ha</small>`;
+  document.querySelectorAll('#pick button').forEach(b=>b.setAttribute('aria-pressed',!st.custom&&b.dataset.p===st.pick));
+  $('bed').textContent=st.custom?'Set by hand. Pick an option above to go back to your budget breakevens.':`${st.pick==='keep'?'Keep picker':'Sell picker'}: ${BASE[st.pick].toFixed(2)} b/ha at $${BASEP}, scaled to $${st.price} assuming costs are per hectare.`;
+  $('mrg').checked=st.marg;
+  const rows=blk.map(b=>{const cs=b.cs.filter(c=>!st.min2||c.n>=2);const e=b.idx*st.F,call=cellCall(e),on=call===2||(call===1&&st.marg);
+    const ok=on?cs.filter(c=>c.idx*st.F>=st.be):[],pct=cs.length?ok.length/cs.length:0,haP=ok.length*.25,yP=ok.length?ok.reduce((a,c)=>a+c.idx*st.F,0)/ok.length:0;
+    BCALL[b.i]=on?2:call;return {...b,e,pct,haP,yP,call,on}}).sort((a,b)=>b.e-a.e);
+  const tHa=rows.reduce((a,r)=>a+r.ha,0),tP=rows.reduce((a,r)=>a+r.haP,0),tB=rows.reduce((a,r)=>a+r.yP*r.haP,0),tY=tP?tB/tP:0;
+  const mHa=rows.filter(r=>r.call===1).reduce((a,r)=>a+r.ha,0);
+  const wHa=rows.filter(r=>r.on).reduce((a,r)=>a+r.ha,0),wY=wHa?rows.filter(r=>r.on).reduce((a,r)=>a+r.e*r.ha,0)/wHa:0;
+  $('kpis').innerHTML=[
+    [tP,'ha to plant','var(--grn)'],
+    [wHa,`ha if whole paddocks planted${wHa?` (${wY.toFixed(2)} b/ha)`:''}`,'var(--grn)'],
+    [tY,'b/ha expected on it','var(--grn)',2],
+    [tB,'bales expected','var(--grn)'],
+    [tHa-tP,'ha not planted','var(--red)']].map(([v,l,c,d])=>`<div class="kpi" style="--k:${c}"><b>${d?v.toFixed(d):Math.round(v).toLocaleString()}</b><span>${l}</span></div>`).join('');
+  {const cpha=st.wc+st.lt*st.lp,money=v=>(v<0?'−':'')+'$'+Math.round(Math.abs(v)).toLocaleString(),xHa=wHa-st.bud;
+   $('costb').innerHTML=[
+     ['Cost per ha',`$${st.wc.toLocaleString()} working capital + $${Math.round(st.lt*st.lp).toLocaleString()} lime`,money(cpha)],
+     ['Whole plant paddocks',`${Math.round(wHa).toLocaleString()} ha`,money(wHa*cpha)],
+     ['Less already budgeted',`${Math.round(st.bud).toLocaleString()} ha`,money(-st.bud*cpha)],
+   ].map(([a,b,c])=>`<tr><td>${a}</td><td>${b}</td><td>${c}</td></tr>`).join('')+
+   `<tr class="big"><td>${xHa>=0?'Additional funding needed':'Under budget by'}</td><td>${Math.round(Math.abs(xHa)).toLocaleString()} ha</td><td>${money(Math.abs(xHa)*cpha)}</td></tr>`;
+   $('costn').textContent=`If only the good areas were planted (${Math.round(tP)} ha), the gap to budget would be ${money((tP-st.bud)*cpha)}. Lime is costed in full this season even though it carries over to later crops.`;}
+  $('mrgn').textContent=mHa?`${rows.filter(r=>r.call===1).map(r=>r.name).join(', ')} (${Math.round(mHa)} ha paddock area)`:'No marginal paddocks at this breakeven';
+  $('tbl').querySelector('tfoot').innerHTML=`<tr><td><b>Total</b></td><td><b>${Math.round(tHa).toLocaleString()}</b></td><td></td><td></td><td></td><td><b>${Math.round(tP).toLocaleString()}</b></td><td><b>${tP?tY.toFixed(2):'–'}</b></td><td>${Math.round(tP/tHa*100)}%</td><td></td></tr>`;
+  const lab=['Drop','Marginal','Plant'],col=['var(--red)','var(--amb)','var(--grn)'];
+  $('tbl').querySelector('tbody').innerHTML=rows.map(r=>`<tr data-b="${r.i}" class="${r.i===st.sel?'sel':''}${r.on?'':' off'}"><td>${esc(r.name)}</td><td>${Math.round(r.ha)}</td><td>${r.seas}</td><td>${r.idx.toFixed(2)}</td><td><b>${r.e.toFixed(2)}</b></td><td><b>${r.on?Math.round(r.haP):'–'}</b></td><td>${r.on&&r.haP?r.yP.toFixed(2):'–'}</td><td>${r.on?`<span class="bar" style="width:${Math.round(r.pct*36)}px"></span>${Math.round(r.pct*100)}%`:'–'}</td><td><span class="v" style="background:${col[r.call]}">${lab[r.call]}${r.call===1?(r.on?' · in':' · out'):''}</span></td></tr>`).join('');
+  $('tbl').querySelector('tbody').onclick=e=>{const tr=e.target.closest('tr');if(!tr)return;const b=+tr.dataset.b;st.sel=st.sel===b?-1:b;if(st.sel>=0)zoomBlock(st.sel);else resetView();update()};
+  legend(); draw();
+}
+
+function legend(){
+  const L=$('legend');
+  if(st.view==='call'){L.innerHTML=`<span><i class="sw" style="background:var(--grn)"></i>Planted</span><span><i class="sw" style="background:var(--amb)"></i>Above breakeven in a marginal paddock (switched off)</span><span><i class="sw" style="background:var(--red)"></i>Not planted</span><span>at ${st.be.toFixed(2)} b/ha, ${st.F.toFixed(2)} outlook</span>`;return}
+  if(st.view==='cons'){L.innerHTML=`<span>Seasons above farm average:</span><span><i class="sw" style="background:${rgb(COL.red)}"></i>none</span><span><i class="sw" style="background:${rgb(mix(COL.red,COL.grn,.5))}"></i>some</span><span><i class="sw" style="background:${rgb(COL.grn)}"></i>every season</span>`;return}
+  const stops=[0,.25,.5,.75,1].map(t=>rgb(divColor(st.be*(0.3+t*1.4),st.be))).join(',');
+  const lbl=st.view==='exp'?'Expected b/ha':`${st.view} calibrated b/ha`;
+  L.innerHTML=`<span>${lbl}</span><span>${(st.be*.3).toFixed(1)}</span><span class="ramp" style="background:linear-gradient(90deg,${stops})"><i style="left:50%"></i></span><span>${(st.be*1.7).toFixed(1)}</span><span>tick = breakeven</span>`;
+}
+
+let tf=null,base=null;const V={z:1,tx:0,ty:0};
+function setZ(z,mx,my){z=Math.max(1,Math.min(40,z));const k=z/V.z;V.tx=mx-(mx-V.tx)*k;V.ty=my-(my-V.ty)*k;V.z=z;if(z===1){V.tx=0;V.ty=0}$('cv').style.touchAction=z>1?'none':'pan-y';draw()}
+function resetView(){V.z=1;V.tx=0;V.ty=0;$('cv').style.touchAction='pan-y';draw()}
+function zoomBlock(i){if(!base)draw();const cs=blk[i].cs,box=$('fig'),W=box.clientWidth,H=box.clientHeight;
+  const x0=Math.min(...cs.map(c=>c.x)),x1=Math.max(...cs.map(c=>c.x))+1,y0=Math.min(...cs.map(c=>c.y)),y1=Math.max(...cs.map(c=>c.y))+1;
+  const {s,ox,oy}=base,bw=(x1-x0)*s,bh=(y1-y0)*s,z=Math.max(1,Math.min(40,.8*Math.min(W/bw,H/bh)));
+  const cxp=ox+(x0+x1)/2*s,cyp=oy+(META.h-(y0+y1)/2)*s;V.z=z;V.tx=W/2-cxp*z;V.ty=H/2-cyp*z;$('cv').style.touchAction=z>1?'none':'pan-y'}
+function draw(){
+  const cv=$('cv'),box=$('fig');if(!cells.length)return;
+  const W=box.clientWidth,H=box.clientHeight,dpr=devicePixelRatio||1;
+  cv.width=W*dpr;cv.height=H*dpr;const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+  const pad=18,s0=Math.min((W-2*pad)/META.w,(H-2*pad-24)/META.h),ox0=(W-META.w*s0)/2,oy0=pad+(H-2*pad-24-META.h*s0)/2;
+  base={s:s0,ox:ox0,oy:oy0};
+  const s=s0*V.z,ox=ox0*V.z+V.tx,oy=oy0*V.z+V.ty;
+  tf={s,ox,oy};
+  const si=SEAS.indexOf(+st.view);
+  const fine=V.z>=2.5&&cells20.length>0,list=fine?cells20:cells,cw=fine?.4:1,cs=s*cw;
+  list.forEach(c=>{
+    let col;
+    if(st.min2&&c.n<2){col=COL.none}
+    else if(st.view==='exp')col=divColor(c.idx*st.F,st.be);
+    else if(st.view==='call'){const ok=c.idx*st.F>=st.be,bc=BCALL[c.b];col=ok&&bc===2?COL.grn:ok&&bc===1?COL.amb:COL.red}
+    else if(st.view==='cons')col=mix(COL.red,COL.grn,c.above/c.n);
+    else{const v=c.ys[si];col=v==null?COL.none:divColor(v,st.be)}
+    const px=ox+c.x*cs,py=oy+(META.h-(c.y+1)*cw)*s;if(px>W||py>H||px+cs<0||py+cs<0)return;
+    g.globalAlpha=(st.sel>=0&&c.b!==st.sel)?.18:1;
+    g.fillStyle=rgb(col);
+    const fx=Math.floor(px),fy=Math.floor(py);g.fillRect(fx,fy,Math.ceil(px+cs)-fx+.5,Math.ceil(py+cs)-fy+.5);
+  });
+  g.globalAlpha=1;
+  const ink=getComputedStyle(document.body).color,bg=getComputedStyle(document.body).backgroundColor;
+  g.font=`600 ${W<520?11:13}px Archivo,system-ui,sans-serif`;g.textAlign='center';g.lineJoin='round';
+  const placed=[],lh=W<520?13:15;
+  [...blk].sort((a,b)=>b.ha-a.ha).forEach(b=>{if(st.sel>=0&&b.i!==st.sel)return;const x0=ox+(b.cx+.5)*s,y0=oy+(META.h-.5-b.cy)*s,w=g.measureText(b.name).width+6;
+    let best=null;for(const [dx,dy] of [[0,0],[0,lh],[0,-lh],[0,2*lh],[0,-2*lh],[w*.5,lh],[-w*.5,-lh],[0,3*lh]]){const bx={l:x0+dx-w/2,r:x0+dx+w/2,t:y0+dy-lh+3,b:y0+dy+3};
+      if(!placed.some(p=>bx.l<p.r&&bx.r>p.l&&bx.t<p.b&&bx.b>p.t)){best=[x0+dx,y0+dy,bx];break}}
+    if(!best)best=[x0,y0,{l:x0-w/2,r:x0+w/2,t:y0-lh,b:y0}];placed.push(best[2]);
+    g.lineWidth=4;g.strokeStyle=bg;g.strokeText(b.name,best[0],best[1]);g.fillStyle=ink;g.fillText(b.name,best[0],best[1])});
+  // scale bar 1 km + north arrow
+  let kmm=1000;while(kmm/C*s>W*.35&&kmm>100)kmm=kmm>=500?kmm/2.5|0||100:100;kmm=kmm>=1000?1000:kmm>=400?500:kmm>=200?200:100;const km=kmm/C*s,bx=pad+50,by=H-14;const klab=kmm>=1000?'1 km':kmm+' m';g.fillStyle=ink;g.fillRect(bx,by,km,3);g.textAlign='left';g.font='12px Archivo,system-ui,sans-serif';g.fillText(klab,bx+km+6,by+4);
+  g.textAlign='center';g.font='700 13px Archivo,system-ui,sans-serif';g.fillText('N ↑',W-pad-10,pad+6);
+}
+
+$('cv').addEventListener('mousemove',e=>{
+  if(!tf)return;const r=$('cv').getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top;
+  const fine=V.z>=2.5&&cells20.length>0,cw=fine?.4:1;
+  const x=Math.floor((mx-tf.ox)/(tf.s*cw)),y=Math.floor((META.h*tf.s-(my-tf.oy))/(tf.s*cw));
+  const c=(fine?IDX20:IDX).get(x+','+y),T=$('tip');
+  if(!c){T.hidden=true;return}
+  const e2=c.idx*st.F;
+  T.innerHTML=`<b>${esc(META.blocks[c.b])}</b> <span class="small">${fine?'20 m':'50 m'} cell</span><br>Expected ${e2.toFixed(2)} b/ha · index ${c.idx.toFixed(2)}<br>`+SEAS.map((s,i)=>c.ys[i]==null?'':`${s}: ${c.ys[i].toFixed(2)} b/ha<br>`).join('')+`<span class="small">${c.above} of ${c.n} seasons above farm avg</span>`;
+  T.hidden=false;const tw=T.offsetWidth;T.style.left=Math.min(mx+14,r.width-tw-4)+'px';T.style.top=(my+14)+'px';
+});
+$('cv').addEventListener('mouseleave',()=>{$('tip').hidden=true});
+const cvEl=$('cv'),ptr=new Map();let pinch=null,moved=false;
+const rel=e=>{const r=cvEl.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top]};
+cvEl.addEventListener('wheel',e=>{e.preventDefault();const [mx,my]=rel(e);setZ(V.z*Math.exp(-e.deltaY*.0015),mx,my)},{passive:false});
+cvEl.addEventListener('pointerdown',e=>{ptr.set(e.pointerId,rel(e));moved=false;if(ptr.size===2){const [a,b]=[...ptr.values()];pinch={d:Math.hypot(a[0]-b[0],a[1]-b[1]),z:V.z}}if(V.z>1||ptr.size===2){cvEl.setPointerCapture(e.pointerId);cvEl.classList.add('drag')}});
+cvEl.addEventListener('pointermove',e=>{if(!ptr.has(e.pointerId))return;const p=rel(e),q=ptr.get(e.pointerId);
+  if(ptr.size===2&&pinch){ptr.set(e.pointerId,p);const [a,b]=[...ptr.values()];const d=Math.hypot(a[0]-b[0],a[1]-b[1]);setZ(pinch.z*d/pinch.d,(a[0]+b[0])/2,(a[1]+b[1])/2);$('tip').hidden=true;return}
+  if(V.z>1){V.tx+=p[0]-q[0];V.ty+=p[1]-q[1];ptr.set(e.pointerId,p);if(Math.abs(p[0]-q[0])+Math.abs(p[1]-q[1])>0){moved=true;$('tip').hidden=true;draw()}}});
+const up=e=>{ptr.delete(e.pointerId);if(ptr.size<2)pinch=null;if(!ptr.size)cvEl.classList.remove('drag')};
+cvEl.addEventListener('pointerup',up);cvEl.addEventListener('pointercancel',up);
+cvEl.addEventListener('dblclick',e=>{const [mx,my]=rel(e);setZ(V.z*2,mx,my)});
+$('zin').onclick=()=>{const b=$('fig');setZ(V.z*1.6,b.clientWidth/2,b.clientHeight/2)};
+$('zout').onclick=()=>{const b=$('fig');setZ(V.z/1.6,b.clientWidth/2,b.clientHeight/2)};
+$('zrs').onclick=()=>{resetView()};
+}
+</script>
+
+</body></html>
