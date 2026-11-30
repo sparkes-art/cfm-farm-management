@@ -41,6 +41,7 @@ import { dbSelect, dbInsert, dbUpdate, dbDelete, dbDeleteWhere, getSession, dbSt
 import { getActiveFarm, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal, qs } from '../../js/ui.js?v=1794969436166';
 import { loadCommodities, getCommodities } from '../../js/commodities.js?v=1794969436166';
+import { openSeedJournal } from './seed-journal.js?v=1794969436166';
 
 // ── Formatters ────────────────────────────────────────────────────────────
 const fN   = n => (n == null || isNaN(n)) ? '—' : Number(n).toLocaleString('en-AU', { maximumFractionDigits: 1 });
@@ -285,6 +286,14 @@ async function _render(container, farm, period, allPeriods = []) {
     openSession      = sessions.find(s => s.status === 'open' || s.status === 'submitted') || null;
   } catch { /* table may not exist on older deploys */ }
 
+  // ── EOM journal status for this period ───────────────────────────────────
+  let eomJournal = null;
+  try {
+    const js = await dbSelect('stock_journals',
+      `farm_id=eq.${farm.id}&category=eq.seed&period_year=eq.${periodYear}&period_month=eq.${periodMonth}&select=id,status,posted_via,posted_at&limit=1`);
+    eomJournal = js[0] || null;
+  } catch { /* migration 037 not run yet */ }
+
   // ── Linked planting sessions ─────────────────────────────────────────────
   const usageSessionIds = [...new Set(
     periodMoves
@@ -323,7 +332,7 @@ async function _render(container, farm, period, allPeriods = []) {
   });
 
   // ── Render: page header ──────────────────────────────────────────────────
-  const eomBlocked  = !finalisedSession;
+  const eomBlocked  = !finalisedSession || !period;
 
   // Period selector options
   const periodOptions = allPeriods.map(p => {
@@ -350,7 +359,7 @@ async function _render(container, farm, period, allPeriods = []) {
         <button class="btn btn-sm" id="sd-eom-btn"
           style="background:${eomBlocked ? 'rgba(255,255,255,.08)' : '#fff'};color:${eomBlocked ? 'rgba(255,255,255,.4)' : 'var(--navy)'};border:1px solid ${eomBlocked ? 'rgba(255,255,255,.12)' : '#fff'};font-size:12px;${eomBlocked ? 'cursor:not-allowed' : ''}"
           ${eomBlocked ? 'disabled title="Finalise a physical stocktake first"' : ''}>
-          📄 EOM Journals
+          ${eomJournal?.status === 'posted' ? '✓ EOM Journal posted' : eomJournal ? '📄 EOM Journal (draft)' : '📄 EOM Journal'}
         </button>
         ${canWrite() ? `
           <button class="btn btn-sm" id="sd-add-delivery"
@@ -686,7 +695,7 @@ async function _render(container, farm, period, allPeriods = []) {
     alertHtml +
     bodyHtml;
 
-  _wireButtons(container, wrap, farm, items, locations, period, allPeriods, sessionById, pendingPlantingMovements, openSession);
+  _wireButtons(container, wrap, farm, items, locations, period, allPeriods, sessionById, pendingPlantingMovements, openSession, finalisedSession);
 }
 
 // ── Movements table (bottom of page, matching mockup) ─────────────────────
@@ -924,7 +933,7 @@ function _currentSeasonBadge(month) {
 }
 
 // ── Wire event listeners ───────────────────────────────────────────────────
-function _wireButtons(container, wrap, farm, items, locations, period, allPeriods, sessionById, pendingPlantingMovements, openSession) {
+function _wireButtons(container, wrap, farm, items, locations, period, allPeriods, sessionById, pendingPlantingMovements, openSession, finalisedSession) {
 
   // Header buttons
   // Period selector
@@ -944,10 +953,11 @@ function _wireButtons(container, wrap, farm, items, locations, period, allPeriod
   wrap.querySelector('#sd-physical-btn')?.addEventListener('click',
     () => _openPhysicalStocktakeFlow(container, farm, items, period, allPeriods, openSession));
 
-  wrap.querySelector('#sd-eom-btn')?.addEventListener('click', () => {
-    // EOM Journals — placeholder until full Xero integration
-    toast('EOM Journals: coming soon — will push manual journal entries to Xero.', 'info');
-  });
+  wrap.querySelector('#sd-eom-btn')?.addEventListener('click', () =>
+    openSeedJournal({
+      farm, items, period, session: finalisedSession,
+      onChange: () => _render(container, farm, period, allPeriods),
+    }));
 
   wrap.querySelector('#sd-start-count-btn')?.addEventListener('click',
     () => _openPhysicalStocktakeFlow(container, farm, items, period, allPeriods, openSession));
