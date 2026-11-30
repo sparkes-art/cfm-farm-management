@@ -125,10 +125,12 @@ function buildShell() {
       <button class="tab-btn active" data-tab="scouting">Scouting</button>
       <button class="tab-btn" data-tab="cropplan">Crop Plan</button>
       <button class="tab-btn" data-tab="reporting">Reporting</button>
+      <button class="tab-btn" data-tab="yield" id="agro-tab-btn-yield" style="display:none">Yield analysis</button>
     </div>
     <div id="agro-tab-scouting"></div>
     <div id="agro-tab-cropplan" style="display:none"></div>
     <div id="agro-tab-reporting" style="display:none"></div>
+    <div id="agro-tab-yield" style="display:none"></div>
     <div id="agro-paddock-detail" style="display:none"></div>
   `;
 }
@@ -158,6 +160,7 @@ async function refreshAll() {
     allReports.some(r => r.id === e.report_id)
   );
 
+  _syncYieldTab();
   renderActiveTab();
 }
 
@@ -177,6 +180,7 @@ function switchTab(tab) {
   document.getElementById('agro-tab-scouting').style.display   = tab === 'scouting'   ? '' : 'none';
   document.getElementById('agro-tab-cropplan').style.display   = tab === 'cropplan'   ? '' : 'none';
   document.getElementById('agro-tab-reporting').style.display  = tab === 'reporting'  ? '' : 'none';
+  document.getElementById('agro-tab-yield').style.display      = tab === 'yield'      ? '' : 'none';
   // Reset crop plan season when switching to it, so it re-reads the global season
   if (tab === 'cropplan') {
     const cpEl = document.getElementById('agro-tab-cropplan');
@@ -189,6 +193,58 @@ function renderActiveTab() {
   if (activeTab === 'scouting')   renderBoard();
   if (activeTab === 'cropplan')   renderCropPlan();
   if (activeTab === 'reporting')  renderReporting();
+  if (activeTab === 'yield')      renderYieldAnalysis();
+}
+
+// ── YIELD ANALYSIS (Blackbull 2026-27 only) ───────────────────────────────
+// Blackbull dryland yield zones: JD picker data 2023–2026 calibrated to ginned
+// bales, 50 m cells. Static page + cell data in ./yield-analysis/.
+// Loaded via srcdoc because the site sends X-Frame-Options: DENY.
+const YIELD_FARM   = 'farm_blackbull';
+const YIELD_SEASON = '2026-27';
+const YIELD_BASE   = new URL('./yield-analysis/', import.meta.url).pathname;
+
+function _yieldAvailable() {
+  const farm = getActiveFarm();
+  return (farm?.id || farm) === YIELD_FARM && getActiveSeason() === YIELD_SEASON;
+}
+
+function _syncYieldTab() {
+  const btn = document.getElementById('agro-tab-btn-yield');
+  if (!btn) return;
+  const ok = _yieldAvailable();
+  btn.style.display = ok ? '' : 'none';
+  if (!ok && activeTab === 'yield') switchTab('scouting');
+}
+
+async function renderYieldAnalysis() {
+  const el = document.getElementById('agro-tab-yield');
+  if (!el || el.querySelector('iframe')) return;
+  el.innerHTML = '<div class="empty-state"><span class="loading-spinner"></span></div>';
+  try {
+    const res = await fetch(YIELD_BASE + 'index.html', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    let html = await res.text();
+    // Resolve cells.json / cells20.json against the yield-analysis folder,
+    // and fix the map height (vh inside an auto-sized frame would keep growing).
+    const inject = `<base href="${YIELD_BASE}"><style>.fig{height:760px}@media(max-width:600px){.fig{height:520px}}</style>`;
+    html = html.replace(/<head>/i, '<head>' + inject);
+    const frame = document.createElement('iframe');
+    frame.title = 'Blackbull dryland yield zones';
+    frame.style.cssText = 'width:100%;height:1600px;border:0;display:block;background:transparent';
+    frame.srcdoc = html;
+    el.innerHTML = '';
+    el.appendChild(frame);
+    frame.addEventListener('load', () => {
+      const doc = frame.contentDocument;
+      if (!doc) return;
+      const fit = () => { frame.style.height = doc.documentElement.scrollHeight + 'px'; };
+      fit();
+      new ResizeObserver(fit).observe(doc.body);
+    });
+  } catch (err) {
+    el.innerHTML = `<div class="empty-state"><p>Could not load yield analysis: ${err.message}</p></div>`;
+  }
 }
 
 // ── SCOUTING BOARD ─────────────────────────────────────────────────────────
