@@ -295,8 +295,9 @@ async function _render(container, farm, period, allPeriods = []) {
   } catch { /* migration 037 not run yet */ }
 
   // ── Linked planting sessions ─────────────────────────────────────────────
+  // Include unallocated planting usages so their field / commodity / variety show
   const usageSessionIds = [...new Set(
-    periodMoves
+    [...periodMoves, ...(pendingPlantingMovements || [])]
       .filter(m => m.movement_type === 'usage' && m.source_system === 'operations' && m.source_ref)
       .map(m => m.source_ref)
   )];
@@ -457,7 +458,7 @@ async function _render(container, farm, period, allPeriods = []) {
   const usageAllocHtml = _buildUsageAllocationSection(items, closingKgByItem, usageKgByItem, sessionById, periodMoves, finalisedSession);
 
   // ── Render: unallocated planting usages ──────────────────────────────────
-  const unallocatedHtml = _buildUnallocatedPanel(pendingPlantingMovements, items, sessionById, locations);
+  const unallocatedHtml = _buildUnallocatedPanel(pendingPlantingMovements, items, sessionById, locations, period);
 
   // ── Render: seed group cards ──────────────────────────────────────────────
   // Max kg on hand across all items (for bar scaling)
@@ -858,7 +859,7 @@ function _buildUsageAllocationSection(items, closingKgByItem, usageKgByItem, ses
 }
 
 // ── Unallocated planting usages panel ─────────────────────────────────────
-function _buildUnallocatedPanel(pendingMovements, items, sessionById, locations = []) {
+function _buildUnallocatedPanel(pendingMovements, items, sessionById, locations = [], period = null) {
   if (!pendingMovements?.length) return '';
 
   const locOpts = locations.map(l =>
@@ -874,13 +875,20 @@ function _buildUnallocatedPanel(pendingMovements, items, sessionById, locations 
 
   const rows = pendingMovements.map(m => {
     const session = sessionById[m.source_ref] || {};
-    const field   = session.field_name ? `${esc(session.field_name)}${session.sub_block ? ' · ' + esc(session.sub_block) : ''}` : '—';
+    const field   = session.field_name ? `${esc(session.field_name)}${session.sub_block ? ' · ' + esc(session.sub_block) : ''}` : 'Planting session not found';
+    const crop    = [session.commodity, session.variety].filter(Boolean).map(esc).join(' · ') || '—';
+    const outside = period && m.occurred_on && (m.occurred_on < period.period_start || m.occurred_on > period.period_end);
+    const dateTxt = m.occurred_on ? new Date(m.occurred_on + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
+    const monthTxt = m.occurred_on ? new Date(m.occurred_on + 'T00:00:00').toLocaleDateString('en-AU', { month: 'short', year: 'numeric' }) : '';
     return `
-      <div style="display:grid;grid-template-columns:90px 1fr 80px 1fr 110px;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border-light);align-items:center;font-size:12px">
-        <div style="color:var(--hint)">${m.occurred_on || '—'}</div>
+      <div style="display:grid;grid-template-columns:100px 1fr 80px 1fr 110px;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border-light);align-items:center;font-size:12px">
         <div>
-          <div style="font-weight:600;color:var(--ink)">${field}</div>
-          <div style="font-size:11px;color:var(--hint)">${esc(session.commodity || '—')}</div>
+          <div style="color:var(--hint)">${dateTxt}</div>
+          ${outside ? `<div style="font-size:10px;font-weight:600;color:#92400e;margin-top:2px">Counts in ${monthTxt}</div>` : ''}
+        </div>
+        <div>
+          <div style="font-weight:600;color:${session.field_name ? 'var(--ink)' : 'var(--red)'}">${field}</div>
+          <div style="font-size:11px;color:var(--hint)">${crop}</div>
         </div>
         <div style="font-weight:600;color:var(--ink)">${fQty(m)}</div>
         ${locations.length
