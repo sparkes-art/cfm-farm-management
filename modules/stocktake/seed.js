@@ -45,6 +45,24 @@ import { openSeedJournal, defaultRate, openingCost } from './seed-journal.js?v=1
 // Set on each render: per-movement invoice costs and all seed movements (for WAC)
 let _costByMovement = {};
 let _allSeedMovements = [];
+// Closed seed months ('YYYY-MM'): the stock period is locked, or the seed EOM
+// journal for that month has been posted. Nothing may be dated into them.
+let _closedMonths = new Set();
+
+const _monthKey = d => (d || '').slice(0, 7);
+const _isClosed = d => !!d && _closedMonths.has(_monthKey(d));
+const _monthLabel = key => new Date(key + '-01T00:00:00').toLocaleDateString('en-AU', { month: 'short', year: 'numeric' });
+/** First day of the first open month on or after d's month (d itself if its month is open). */
+function _openDateFor(d) {
+  if (!_isClosed(d)) return d;
+  let [y, m] = _monthKey(d).split('-').map(Number);
+  for (let i = 0; i < 120; i++) {
+    m++; if (m > 12) { m = 1; y++; }
+    const key = `${y}-${String(m).padStart(2, '0')}`;
+    if (!_closedMonths.has(key)) return `${key}-01`;
+  }
+  return d;
+}
 
 // ── Formatters ────────────────────────────────────────────────────────────
 const fN   = n => (n == null || isNaN(n)) ? '—' : Number(n).toLocaleString('en-AU', { maximumFractionDigits: 1 });
@@ -219,6 +237,12 @@ async function _render(container, farm, period, allPeriods = []) {
   const seedMovements = movements.filter(m => seedItemIds.has(m.item_id));
   const locById       = Object.fromEntries(locations.map(l => [l.id, l]));
   _costByMovement   = Object.fromEntries((deliveryCosts || []).map(c => [c.movement_id, parseFloat(c.unit_cost)]));
+  const postedJournals = await dbSelect('stock_journals',
+    `farm_id=eq.${farm.id}&category=eq.seed&status=eq.posted&select=period_year,period_month`).catch(() => []);
+  _closedMonths = new Set([
+    ...(allPeriods || []).filter(p => p.status === 'locked').map(p => _monthKey(p.period_start)),
+    ...(postedJournals || []).map(j => `${j.period_year}-${String(j.period_month).padStart(2, '0')}`),
+  ]);
   _allSeedMovements = seedMovements;
 
   // Build latest unit_cost per item_id from procurement_lines (most recent delivery cost)
@@ -757,7 +781,7 @@ function _buildMovementsTable(periodMoves, items, sessionById, periodLabel) {
     };
     const [bgC, fgC] = (typeColors[m.movement_type] || '#f1f5f9:#475569').split(':');
 
-    const canDel = canWrite() && m.movement_type !== 'usage';
+    const canDel = canWrite() && m.movement_type !== 'usage' && !_isClosed(m.occurred_on);
 
     return `
       <tr class="sd-mv-row" data-item-id="${m.item_id || ''}" data-move-type="${esc(m.movement_type || '')}"
@@ -877,14 +901,16 @@ function _buildUnallocatedPanel(pendingMovements, items, sessionById, locations 
     const session = sessionById[m.source_ref] || {};
     const field   = session.field_name ? `${esc(session.field_name)}${session.sub_block ? ' · ' + esc(session.sub_block) : ''}` : 'Planting session not found';
     const crop    = [session.commodity, session.variety].filter(Boolean).map(esc).join(' · ') || '—';
-    const outside = period && m.occurred_on && (m.occurred_on < period.period_start || m.occurred_on > period.period_end);
+    const lateTo  = _isClosed(m.occurred_on) ? _openDateFor(m.occurred_on) : null;
+    const outside = !lateTo && period && m.occurred_on && (m.occurred_on < period.period_start || m.occurred_on > period.period_end);
     const dateTxt = m.occurred_on ? new Date(m.occurred_on + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
     const monthTxt = m.occurred_on ? new Date(m.occurred_on + 'T00:00:00').toLocaleDateString('en-AU', { month: 'short', year: 'numeric' }) : '';
     return `
       <div style="display:grid;grid-template-columns:100px 1fr 80px 1fr 110px;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border-light);align-items:center;font-size:12px">
         <div>
           <div style="color:var(--hint)">${dateTxt}</div>
-          ${outside ? `<div style="font-size:10px;font-weight:600;color:#92400e;margin-top:2px">Counts in ${monthTxt}</div>` : ''}
+          ${lateTo ? `<div style="font-size:10px;font-weight:600;color:var(--red);margin-top:2px">${_monthLabel(_monthKey(m.occurred_on))} closed — posts ${new Date(lateTo + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })} as late entry</div>`
+            : outside ? `<div style="font-size:10px;font-weight:600;color:#92400e;margin-top:2px">Counts in ${monthTxt}</div>` : ''}
         </div>
         <div>
           <div style="font-weight:600;color:${session.field_name ? 'var(--ink)' : 'var(--red)'}">${field}</div>
@@ -1039,8 +1065,15 @@ function _wireButtons(container, wrap, farm, items, locations, period, allPeriod
           itemId = matched?.id || null;
         }
         if (!itemId) throw new Error('Could not determine seed variety — ensure planting rows have a variety selected.');
-        await dbUpdate('stock_movements', movId, { item_id: itemId, location_id: locId });
-        toast('Seed usage allocated', 'success');
+        const patch = { item_id: itemId, location_id: locId };
+        const effDate = _openDateFor(mov?.occurred_on);
+        if (mov?.occurred_on && effDate !== mov.occurred_on) {
+          // Used in a closed month: post it as a late entry in the next open month
+          patch.occurred_on = effDate;
+          patch.note = [mov.note, `Late entry — planted ${mov.occurred_on}; ${_monthLabel(_monthKey(mov.occurred_on))} was closed`].filter(Boolean).join(' · ');
+        }
+        await dbUpdate('stock_movements', movId, patch);
+        toast(patch.occurred_on ? `Allocated as a late entry on ${patch.occurred_on}` : 'Seed usage allocated', 'success');
         _render(container, farm, period, allPeriods);
       } catch (e) {
         toast('Failed to allocate: ' + e.message, 'error');
@@ -1575,6 +1608,7 @@ async function _showDeliveryForm(container, farm, items, locations, preItemId, p
       const invUnitCost   = (invTotalExGst && qty) ? parseFloat((invTotalExGst / qty).toFixed(4)) : null;
 
       if (hasInvoice && !invTotalExGst) { toast('Invoice total (ex. GST) is required', 'error'); return false; }
+      if (_isClosed(date)) { toast(`${_monthLabel(_monthKey(date))} is closed. Date the delivery in the current open month — it will be picked up there.`, 'error'); return false; }
 
       if (itemId === '__new__') {
         const crop    = modal.querySelector('#snv-crop')?.value?.trim();
