@@ -1066,6 +1066,20 @@ function _wireButtons(container, wrap, farm, items, locations, period, allPeriod
         }
         if (!itemId) throw new Error('Could not determine seed variety — ensure planting rows have a variety selected.');
         const patch = { item_id: itemId, location_id: locId };
+        // The seed ledger is in kg. Operations records planting usage in bags
+        // (or t) — convert on allocation so the right quantity comes off.
+        const rawQty = parseFloat(mov?.qty) || 0;
+        const itemKpb = parseFloat(items.find(i => i.id === itemId)?.attributes?.kg_per_bag) || null;
+        if (mov?.unit === 'bags') {
+          const kpb = parseFloat(mov.kg_per_bag) || itemKpb;
+          if (!kpb) throw new Error('This usage is in bags but no kg-per-bag is set for the session or the variety.');
+          patch.qty = Math.round(rawQty * kpb * 1000) / 1000;
+          patch.unit = 'kg';
+          patch.kg_per_bag = kpb;
+        } else if (mov?.unit === 't') {
+          patch.qty = Math.round(rawQty * 1000 * 1000) / 1000;
+          patch.unit = 'kg';
+        }
         const effDate = _openDateFor(mov?.occurred_on);
         if (mov?.occurred_on && effDate !== mov.occurred_on) {
           // Used in a closed month: post it as a late entry in the next open month
