@@ -475,6 +475,8 @@ async function _render(container, farm, period, allPeriods = []) {
         <div style="font-size:12px;color:#15803d;flex:1">
           Physical count finalised for ${esc(periodLabel)} — EOM Journals unlocked.
         </div>
+        ${canWrite() && eomJournal?.status !== 'posted' && !_isClosed(periodStart) ? `
+          <button class="btn btn-ghost btn-sm" id="sd-reopen-count" style="font-size:11px;color:#15803d;flex-shrink:0">Reopen count</button>` : ''}
       </div>`;
   }
 
@@ -988,6 +990,17 @@ function _wireButtons(container, wrap, farm, items, locations, period, allPeriod
   wrap.querySelector('#sd-physical-btn')?.addEventListener('click',
     () => _openPhysicalStocktakeFlow(container, farm, items, period, allPeriods, openSession));
 
+  wrap.querySelector('#sd-reopen-count')?.addEventListener('click', async () => {
+    if (!finalisedSession) return;
+    try {
+      await dbUpdate('stocktake_sessions', finalisedSession.id, { status: 'submitted', finalised_at: null, finalised_by: null });
+      const fresh = await dbSelect('stocktake_sessions', `id=eq.${finalisedSession.id}&limit=1`);
+      await _render(container, farm, period, allPeriods);
+      await _showCountEntryUI(container, farm, items, period, allPeriods, fresh[0],
+        period ? new Date(period.period_start).toLocaleDateString('en-AU', { month: 'long', year: 'numeric' }) : '');
+    } catch (e) { toast('Could not reopen: ' + e.message, 'error'); }
+  });
+
   wrap.querySelector('#sd-eom-btn')?.addEventListener('click', () =>
     openSeedJournal({
       farm, items, period, session: finalisedSession,
@@ -1163,14 +1176,8 @@ async function _openPhysicalStocktakeFlow(container, farm, items, period, allPer
       // Snapshot system quantities into stocktake_counts
       const userSess = getSession();
       try {
-        // Calculate current qty for each item (all movements up to now)
-        const movements = await dbSelect('stock_movements',
-          `farm_id=eq.${farm.id}&select=item_id,signed_qty,occurred_on&order=occurred_on.asc`);
-        const qtyMap = {};
-        movements.forEach(m => {
-          if (!qtyMap[m.item_id]) qtyMap[m.item_id] = 0;
-          qtyMap[m.item_id] += parseFloat(m.signed_qty) || 0;
-        });
+        // System qty as at the last day of the month being counted
+        const qtyMap = await _systemQtyAsAt(farm, _periodEndOf(period));
 
         for (const item of items) {
           const systemQty = Math.max(0, qtyMap[item.id] || 0);
@@ -1197,6 +1204,16 @@ async function _openPhysicalStocktakeFlow(container, farm, items, period, allPer
   });
 }
 
+/** System kg per item as at a date (end of the month being counted). */
+async function _systemQtyAsAt(farm, asAt) {
+  const movements = await dbSelect('stock_movements',
+    `farm_id=eq.${farm.id}&occurred_on=lte.${asAt}&item_id=not.is.null&select=item_id,signed_qty`);
+  const q = {};
+  movements.forEach(m => { q[m.item_id] = (q[m.item_id] || 0) + (parseFloat(m.signed_qty) || 0); });
+  return q;
+}
+const _periodEndOf = period => period?.period_end || new Date().toISOString().slice(0, 10);
+
 // ── Count entry UI (Option C blind count) ─────────────────────────────────
 async function _showCountEntryUI(container, farm, items, period, allPeriods, session, periodLabel) {
   // Load existing counts for this session
@@ -1207,10 +1224,25 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
     toast('Failed to load count data: ' + e.message, 'error');
     return;
   }
-  const countByItem = Object.fromEntries(counts.map(c => [c.item_id, c]));
-
   const isSubmitted = session.status === 'submitted';
   const isOpen      = session.status === 'open';
+  const editable    = (isOpen || isSubmitted) && canWrite();
+
+  // While in review, keep system qty current as at month end (picks up late
+  // allocations and corrects snapshots taken before this rule existed).
+  if (isSubmitted) {
+    try {
+      const qtyMap = await _systemQtyAsAt(farm, _periodEndOf(period));
+      for (const c of counts) {
+        const sys = Math.max(0, Math.round((qtyMap[c.item_id] || 0) * 1000) / 1000);
+        if (Math.abs(sys - (parseFloat(c.system_qty) || 0)) > 0.0005) {
+          await dbUpdate('stocktake_counts', c.id, { system_qty: sys }).catch(() => {});
+          c.system_qty = sys;
+        }
+      }
+    } catch (e) { console.warn('[CFM] system qty refresh failed:', e.message); }
+  }
+  const countByItem = Object.fromEntries(counts.map(c => [c.item_id, c]));
 
   const rowsHtml = items.map(item => {
     const count   = countByItem[item.id];
@@ -1230,6 +1262,7 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
            ${variance > 0 ? '+' : ''}${fKg(variance)}
          </span>`
       : '—';
+    const varianceCell = `<td class="sd-var-cell" data-system="${isSubmitted && count ? count.system_qty : ''}" style="padding:10px 14px;text-align:center">${varianceDisplay}</td>`;
 
     return `
       <tr style="border-bottom:1px solid var(--border-light)">
@@ -1239,7 +1272,7 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
         </td>
         <td style="padding:10px 14px;text-align:center">${systemDisplay}</td>
         <td style="padding:10px 14px">
-          ${isOpen ? `
+          ${editable ? `
             <div class="sd-count-row" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
               <input class="form-input sd-count-bags" type="number" min="0" step="1"
                 value="${hasCount && kpb && Number.isInteger(count.physical_qty / kpb) ? count.physical_qty / kpb : ''}"
@@ -1257,7 +1290,7 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
             </div>` : `
             <span style="font-size:13px;font-weight:600;color:var(--ink)">${hasCount ? fKg(count.physical_qty) : '—'}</span>`}
         </td>
-        <td style="padding:10px 14px;text-align:center">${varianceDisplay}</td>
+        ${varianceCell}
       </tr>`;
   }).join('');
 
@@ -1268,7 +1301,7 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
       <div style="display:flex;flex-direction:column;gap:0">
         ${isSubmitted ? `
           <div style="background:#fef3c7;border:1px solid #d97706;border-radius:8px;padding:12px 14px;margin-bottom:14px;font-size:12px;color:#92400e">
-            Count submitted. Review variances and finalise to unlock EOM Journals.
+            Count submitted. Review variances — if a variance is a counting mistake, correct the count here (it saves as you go), then finalise to unlock EOM Journals.
           </div>` : `
           <div style="background:var(--page-bg);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:var(--hint);border:1px solid var(--border)">
             Count mode — enter the quantity you physically observe for each variety. System quantities are hidden until you submit.
@@ -1361,7 +1394,18 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
     kpbEl.addEventListener('input', fromBags);
     bagsEl.addEventListener('change', save);
     kpbEl.addEventListener('change', save);
-    kgEl.addEventListener('input', () => { bagsEl.value = ''; });
+    const varCell = row.closest('tr')?.querySelector('.sd-var-cell');
+    const showVar = () => {
+      if (!varCell || varCell.dataset.system === '') return;
+      const sys = parseFloat(varCell.dataset.system) || 0;
+      if (kgEl.value.trim() === '') { varCell.innerHTML = '—'; return; }
+      const v = Math.round((parseFloat(kgEl.value) - sys) * 10) / 10;
+      const col = Math.abs(v) < 1 ? 'var(--green)' : v > 0 ? 'var(--blue)' : 'var(--red)';
+      varCell.innerHTML = `<span style="font-weight:600;color:${col}">${v > 0 ? '+' : ''}${fKg(v)}</span>`;
+    };
+    bagsEl.addEventListener('input', showVar);
+    kpbEl.addEventListener('input', showVar);
+    kgEl.addEventListener('input', () => { bagsEl.value = ''; showVar(); });
     kgEl.addEventListener('change', save);
   });
 }
