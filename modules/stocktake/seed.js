@@ -3,12 +3,11 @@
 //
 // Layout (top → bottom):
 //   1. Sticky page header: title + "Physical Stocktake" + "EOM Journals" buttons
-//   2. Stat bar: Total on hand | Total value | Used this period | Varieties | Season
+//   2. Stat bar: Opening | In | Out | Closing (month) | Varieties
 //   3. Physical stocktake alert (amber banner) — if no finalised count for period
 //   4. Usage allocation section
 //   5. Seed group cards (Cotton / Grass / Other)
 //      └── Group header (name + kg + $ value)
-//      └── Season context strip
 //      └── Variety rows (name, unit cost pill, $ value pill, last moved pill, qty + bar)
 //   6. Movements log
 //
@@ -64,13 +63,6 @@ const MOVE_LABELS = {
   transfer_out:{ label: 'Transfer out',  color: 'var(--hint)',   icon: '←'  },
 };
 
-// ── Season context — hardcoded per commodity for now ──────────────────────
-// Will eventually link to Agronomy / crop_calendar module
-const SEASON_CONTEXT = {
-  'Cotton':  'Cotton planting: Oct – Dec',
-  'Grass':   'Sorghum / grass planting: Oct – Jan',
-  'Other':   '',
-};
 const SEASON_ICON = {
   'Cotton': '🌸',
   'Grass':  '🌾',
@@ -167,6 +159,7 @@ function _injectStyles() {
     .sd-stat-cell:last-child { border-right:none; }
     .sd-stat-label { font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--hint);margin-bottom:4px; }
     .sd-stat-value { font-size:20px;font-weight:700;color:var(--ink); }
+    .sd-stat-sub   { font-size:11px;color:var(--hint);margin-top:2px;min-height:14px; }
     .sd-alert-banner {
       border-radius:10px;border:1px solid #d97706;background:#fffbeb;
       padding:14px 16px;display:flex;align-items:center;gap:12px;margin-bottom:16px;
@@ -329,6 +322,30 @@ async function _render(container, farm, period, allPeriods = []) {
     if (unitCost) totalValue += kg * unitCost;
   });
 
+  // ── Month summary: opening → in → out → closing ──────────────────────────
+  // Opening = everything before the first day of the month; closing = everything
+  // up to and including the last day. kg always reconciles: open + in − out = close.
+  // $ values use the weighted-average cost as at each date.
+  const dayBefore = d => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() - 1); return x.toISOString().slice(0, 10); };
+  const openAsAt  = periodStart ? dayBefore(periodStart) : null;
+  let mOpenKg = 0, mInKg = 0, mOutKg = 0, mCloseKg = 0, mOpenVal = 0, mCloseVal = 0;
+  items.forEach(item => {
+    const moves = seedMovements.filter(m => m.item_id === item.id);
+    let o = 0, c = 0;
+    moves.forEach(m => {
+      const q = parseFloat(m.signed_qty) || 0;
+      if (periodStart && m.occurred_on < periodStart) o += q;
+      if (!periodEnd || m.occurred_on <= periodEnd) c += q;
+      if (!periodStart || (m.occurred_on >= periodStart && m.occurred_on <= periodEnd)) {
+        if (q > 0) mInKg += q; else mOutKg += -q;
+      }
+    });
+    mOpenKg += o; mCloseKg += c;
+    if (o > 0 && openAsAt) mOpenVal  += o * (defaultRate(item, moves, _costByMovement, openAsAt).rate || 0);
+    if (c > 0)             mCloseVal += c * (defaultRate(item, moves, _costByMovement, periodEnd || null).rate || 0);
+  });
+  const fDay = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) : '';
+
   // ── Group items by subgroup ──────────────────────────────────────────────
   const subgroups = {};
   items.forEach(item => {
@@ -384,26 +401,28 @@ async function _render(container, farm, period, allPeriods = []) {
   const statBandHtml = `
     <div class="sd-stat-band" style="background:var(--surface);border:1px solid var(--border);border-top:none;margin-bottom:20px;border-radius:0 0 10px 10px">
       <div class="sd-stat-cell">
-        <div class="sd-stat-label">Total on hand</div>
-        <div class="sd-stat-value">${fKg(totalKgOnHand)}</div>
+        <div class="sd-stat-label">Opening${periodStart ? ' · ' + fDay(periodStart) : ''}</div>
+        <div class="sd-stat-value">${periodStart ? fKg(mOpenKg) : '—'}</div>
+        <div class="sd-stat-sub">${periodStart && mOpenVal > 0 ? fAud(mOpenVal) : ''}</div>
       </div>
       <div class="sd-stat-cell">
-        <div class="sd-stat-label">Total value</div>
-        <div class="sd-stat-value" style="color:var(--green)">${totalValue > 0 ? fAud(totalValue) : '—'}</div>
+        <div class="sd-stat-label">+ In</div>
+        <div class="sd-stat-value" style="color:var(--green)">${fKg(mInKg)}</div>
+        <div class="sd-stat-sub">Deliveries &amp; adjustments</div>
       </div>
       <div class="sd-stat-cell">
-        <div class="sd-stat-label">Used this period</div>
-        <div class="sd-stat-value" style="color:var(--red)">${fKg(totalUsedKg)}</div>
+        <div class="sd-stat-label">− Out</div>
+        <div class="sd-stat-value" style="color:var(--red)">${fKg(mOutKg)}</div>
+        <div class="sd-stat-sub">${totalUsedKg > 0 ? `${fKg(totalUsedKg)} planting` : 'Planting &amp; adjustments'}</div>
+      </div>
+      <div class="sd-stat-cell">
+        <div class="sd-stat-label">Closing${periodEnd ? ' · ' + fDay(periodEnd) : ''}</div>
+        <div class="sd-stat-value">${fKg(mCloseKg)}</div>
+        <div class="sd-stat-sub" style="color:var(--green);font-weight:600">${mCloseVal > 0 ? fAud(mCloseVal) : ''}</div>
       </div>
       <div class="sd-stat-cell">
         <div class="sd-stat-label">Varieties</div>
         <div class="sd-stat-value" style="color:var(--blue)">${items.length}</div>
-      </div>
-      <div class="sd-stat-cell">
-        <div class="sd-stat-label">Season</div>
-        <div class="sd-stat-value" style="font-size:14px;padding-top:4px">
-          ${_currentSeasonBadge(periodMonth)}
-        </div>
       </div>
     </div>`;
 
@@ -448,7 +467,6 @@ async function _render(container, farm, period, allPeriods = []) {
     // Normalise: items may have subgroup = "Cotton Seed" or "Cotton" — strip trailing " Seed"
     const sgKey      = sgName.replace(/\s+seed$/i, '').trim();
     const accent     = groupAccent(sgKey);
-    const season     = SEASON_CONTEXT[sgKey] || '';
 
     // Group totals
     const sgKgOnHand = sgItems.reduce((s, i) => s + Math.max(0, closingKgByItem[i.id] || 0), 0);
@@ -459,19 +477,6 @@ async function _render(container, farm, period, allPeriods = []) {
       const uc = _latestUnitCost(item, seedMovements);
       if (kg > 0 && uc) sgValue += kg * uc;
     });
-
-    // Coverage estimate: total kg / avg seeding rate (40 kg/ha default)
-    const avgSeedRate = 40;
-    const coverageHa  = sgKgOnHand > 0 ? Math.round(sgKgOnHand / avgSeedRate) : null;
-
-    // Season context pill row
-    const seasonPills = season ? `
-      <div style="padding:8px 16px;border-bottom:1px solid var(--border-light);display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <span style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--hint);margin-right:2px">Season context</span>
-        <span class="sd-pill sd-pill-hint">🕐 ${esc(season)}</span>
-        ${coverageHa ? `<span class="sd-pill sd-pill-hint">▦ Stock covers est. ~${coverageHa} ha at ${avgSeedRate} kg/ha</span>` : ''}
-        <span class="sd-pill sd-pill-hint">${sgUsedKg > 0 ? `${fKg(sgUsedKg)} used this season` : '0 kg used this season'}</span>
-      </div>` : '';
 
     // Variety rows — sorted by kg on hand desc
     const sortedItems = [...sgItems].sort((a, b) =>
@@ -667,8 +672,6 @@ async function _render(container, farm, period, allPeriods = []) {
               : `<div style="font-size:12px;color:var(--hint);margin-top:1px">No cost data</div>`}
           </div>
         </div>
-        <!-- Season context pills -->
-        ${seasonPills}
         <!-- Variety rows -->
         <div>
           ${sgItems.length ? varRowsHtml : `
@@ -932,14 +935,6 @@ function _relDate(dateStr) {
   if (days < 30)  return `${Math.floor(days / 7)}w ago`;
   if (days < 365) return `${Math.floor(days / 30)}mo ago`;
   return d.toLocaleDateString('en-AU', { month: 'short', year: '2-digit' });
-}
-
-/** Season badge based on current period month */
-function _currentSeasonBadge(month) {
-  if (month >= 10 || month <= 1) return '🌱 Planting';
-  if (month >= 2 && month <= 4)  return '🌿 Growing';
-  if (month >= 5 && month <= 7)  return '🌾 Harvest';
-  return '📋 Off-season';
 }
 
 // ── Wire event listeners ───────────────────────────────────────────────────
