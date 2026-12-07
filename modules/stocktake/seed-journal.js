@@ -33,6 +33,19 @@ export const groupOf = item => {
 
 // ── Pure calculations (exported for testing) ───────────────────────────────
 
+/**
+ * Opening stock $/kg. Uses attributes.opening_unit_cost; falls back to the
+ * variety's unit cost only while no invoiced delivery exists (before the
+ * first delivery, unit_cost IS the opening cost).
+ */
+export function openingCost(item, itemMoves, costByMovement) {
+  const oc = parseFloat(item?.attributes?.opening_unit_cost);
+  if (!isNaN(oc) && oc > 0) return oc;
+  const hasCostedDelivery = itemMoves.some(m => costByMovement[m.id] != null);
+  const uc = parseFloat(item?.attributes?.unit_cost);
+  return !hasCostedDelivery && !isNaN(uc) && uc > 0 ? uc : null;
+}
+
 /** Weighted-average $/kg over costed inflows up to periodEnd. */
 export function defaultRate(item, itemMoves, costByMovement, periodEnd) {
   let kg = 0, val = 0, n = 0;
@@ -43,9 +56,7 @@ export function defaultRate(item, itemMoves, costByMovement, periodEnd) {
     if (q <= 0) return;
     let cost = costByMovement[m.id];
     const isOpening = m.movement_type === 'adjustment' && (m.reason_code === 'opening_balance' || idx === 0);
-    if (cost == null && isOpening) {
-      cost = parseFloat(item.attributes?.opening_unit_cost) || parseFloat(item.attributes?.unit_cost) || null;
-    }
+    if (cost == null && isOpening) cost = openingCost(item, itemMoves, costByMovement);
     if (cost == null || isNaN(cost)) return;
     kg += q; val += q * cost; n++;
   });

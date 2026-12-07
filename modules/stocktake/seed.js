@@ -41,13 +41,17 @@ import { dbSelect, dbInsert, dbUpdate, dbDelete, dbDeleteWhere, getSession, dbSt
 import { getActiveFarm, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal, qs } from '../../js/ui.js?v=1794969436166';
 import { loadCommodities, getCommodities } from '../../js/commodities.js?v=1794969436166';
-import { openSeedJournal } from './seed-journal.js?v=1794969436166';
+import { openSeedJournal, defaultRate, openingCost } from './seed-journal.js?v=1794969436166';
+
+// Set on each render: per-movement invoice costs and all seed movements (for WAC)
+let _costByMovement = {};
+let _allSeedMovements = [];
 
 // ── Formatters ────────────────────────────────────────────────────────────
 const fN   = n => (n == null || isNaN(n)) ? '—' : Number(n).toLocaleString('en-AU', { maximumFractionDigits: 1 });
 const fKg  = n => (n == null || isNaN(n)) ? '—' : `${Math.round(n).toLocaleString('en-AU')} kg`;
 const fAud = n => (n == null || isNaN(n)) ? '—' : `$${Number(n).toLocaleString('en-AU', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-const fRate= n => (n == null || isNaN(n)) ? '—' : `$${Number(n).toFixed(2)}/kg`;
+const fRate= n => (n == null || isNaN(n)) ? '—' : `$${Number(n).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 3 })}/kg`;
 const esc  = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
 // ── Movement type display ──────────────────────────────────────────────────
@@ -204,7 +208,7 @@ async function _render(container, farm, period, allPeriods = []) {
   if (!wrap) return;
 
   // ── Fetch data ───────────────────────────────────────────────────────────
-  const [items, locations, movements, pendingPlantingMovements, procLines] = await Promise.all([
+  const [items, locations, movements, pendingPlantingMovements, procLines, deliveryCosts] = await Promise.all([
     dbSelect('stock_items',
       `farm_id=eq.${farm.id}&category=eq.grain&is_seed=eq.true&active=eq.true&order=subgroup,name`),
     dbSelect('stock_locations',
@@ -215,11 +219,14 @@ async function _render(container, farm, period, allPeriods = []) {
       `farm_id=eq.${farm.id}&movement_type=eq.usage&source_system=eq.operations&item_id=is.null&select=id,movement_type,qty,unit,kg_per_bag,occurred_on,note,source_ref,source_system&order=occurred_on.desc`),
     dbSelect('procurement_lines',
       `farm_id=eq.${farm.id}&select=item_id,unit_cost,quantity_invoiced,line_total&order=created_at.desc`).catch(() => []),
+    dbSelect('delivery_costs', `farm_id=eq.${farm.id}&select=movement_id,unit_cost`).catch(() => []),
   ]);
 
   const seedItemIds  = new Set(items.map(i => i.id));
   const seedMovements = movements.filter(m => seedItemIds.has(m.item_id));
   const locById       = Object.fromEntries(locations.map(l => [l.id, l]));
+  _costByMovement   = Object.fromEntries((deliveryCosts || []).map(c => [c.movement_id, parseFloat(c.unit_cost)]));
+  _allSeedMovements = seedMovements;
 
   // Build latest unit_cost per item_id from procurement_lines (most recent delivery cost)
   const procCostByItem = {};
@@ -542,9 +549,11 @@ async function _render(container, farm, period, allPeriods = []) {
         const qtySign = isIn ? '+' : '−';
         const qtyClass = isIn ? 'sd-lqty-in' : 'sd-lqty-out';
         const qty = Math.abs(parseFloat(m.signed_qty) || 0);
-        // unit_cost lives in procurement_lines not on the movement row;
-        // show WAC (item-level) for delivery and opening balance rows as a proxy, dash for others
-        const up  = (m.movement_type === 'delivery' || isOpeningBalance) && unitCost ? unitCost : null;
+        // Each inflow shows its own price: deliveries from their invoice
+        // (delivery_costs), the opening row from the variety's opening cost.
+        const up  = m.movement_type === 'delivery' ? (_costByMovement[m.id] ?? null)
+                  : isOpeningBalance ? openingCost(item, itemMoves, _costByMovement)
+                  : null;
         const val = up ? qty * up : null;
         const typeLabel = isOpeningBalance ? 'Opening' : ({
           delivery:'Delivery', usage:'Usage',
@@ -895,13 +904,14 @@ function _buildUnallocatedPanel(pendingMovements, items, sessionById, locations 
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-/** Latest unit_cost from item attributes ($/kg), set when a delivery invoice is recorded */
+/**
+ * Weighted-average $/kg of the variety: opening stock at its opening cost plus
+ * every invoiced delivery at its own cost (same rule the EOM journal uses).
+ * Falls back to the stored unit_cost when nothing is costed yet.
+ */
 function _latestUnitCost(item, _movements) {
-  // unit_cost is stored in item.attributes when a delivery invoice is matched
-  const attrs = item?.attributes || {};
-  const attrCost = parseFloat(attrs.unit_cost);
-  if (attrCost && !isNaN(attrCost)) return attrCost;
-  return null;
+  const moves = _allSeedMovements.filter(m => m.item_id === item.id);
+  return defaultRate(item, moves, _costByMovement, null).rate;
 }
 
 /** Human-readable relative date */
@@ -1391,14 +1401,19 @@ async function _showEditVarietyForm(container, farm, item, allItems, period, all
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
           <div class="form-group" style="margin:0">
-            <label class="form-label">Unit cost ($/kg)</label>
-            <input class="form-input" id="ev-unit-cost" type="number" min="0" step="0.01"
-              value="${esc(attrs.unit_cost || '')}" placeholder="e.g. 14.45">
+            <label class="form-label">Opening stock cost ($/kg)</label>
+            <input class="form-input" id="ev-opening-cost" type="number" min="0" step="0.001"
+              value="${esc(attrs.opening_unit_cost ?? '')}" placeholder="e.g. 13.185">
           </div>
           <div class="form-group" style="margin:0">
-            <label class="form-label">Supplier description</label>
-            <input class="form-input" id="ev-supplier-desc" type="text" value="${esc(attrs.supplier_description || '')}" placeholder="e.g. Agency CSD">
+            <label class="form-label">Latest cost ($/kg)</label>
+            <input class="form-input" id="ev-unit-cost" type="number" min="0" step="0.001"
+              value="${esc(attrs.unit_cost || '')}" placeholder="e.g. 14.45">
           </div>
+        </div>
+        <div class="form-group" style="margin:0">
+          <label class="form-label">Supplier description</label>
+          <input class="form-input" id="ev-supplier-desc" type="text" value="${esc(attrs.supplier_description || '')}" placeholder="e.g. Agency CSD">
         </div>
         <div class="form-group">
           <label class="form-label">Internal notes (optional)</label>
@@ -1413,6 +1428,8 @@ async function _showEditVarietyForm(container, farm, item, allItems, period, all
       const kpb          = parseFloat(modal.querySelector('#ev-kpb')?.value) || null;
       const unitCostRaw  = modal.querySelector('#ev-unit-cost')?.value?.trim();
       const unitCost     = unitCostRaw ? parseFloat(unitCostRaw) : null;
+      const openRaw      = modal.querySelector('#ev-opening-cost')?.value?.trim();
+      const openCost     = openRaw ? parseFloat(openRaw) : null;
       const supplierDesc = modal.querySelector('#ev-supplier-desc')?.value?.trim() || null;
       const notes        = modal.querySelector('#ev-notes')?.value?.trim() || null;
       if (!crop || !variety) { toast('Crop and variety are required', 'error'); return false; }
@@ -1420,7 +1437,7 @@ async function _showEditVarietyForm(container, farm, item, allItems, period, all
         name:         variety,
         subgroup:     crop,
         default_unit: unit,
-        attributes:   { ...attrs, variety, supplier_description: supplierDesc, ...(kpb ? { kg_per_bag: kpb } : { kg_per_bag: null }), ...(unitCost ? { unit_cost: unitCost } : { unit_cost: null }) },
+        attributes:   { ...attrs, variety, supplier_description: supplierDesc, ...(kpb ? { kg_per_bag: kpb } : { kg_per_bag: null }), ...(unitCost ? { unit_cost: unitCost } : { unit_cost: null }), opening_unit_cost: openCost || null },
         notes,
       });
       toast('Variety updated', 'success');
@@ -1607,10 +1624,16 @@ async function _showDeliveryForm(container, farm, items, locations, preItemId, p
         note:          note || (bags ? `${bags} bags @ ${kpb} kg/bag` : '') || (supplier ? `Delivery from ${supplier}` : 'Seed delivery'),
       });
 
-      // Update item's stored unit_cost for future display
+      // Update item's latest unit_cost. Before the first invoiced delivery,
+      // unit_cost is the opening stock cost, so keep it as opening_unit_cost.
       if (invUnitCost) {
+        const attrs = item?.attributes || {};
+        const prior = _allSeedMovements.filter(m => m.item_id === itemId);
+        const keepOpening = !attrs.opening_unit_cost
+          ? openingCost(item, prior, _costByMovement)
+          : null;
         await dbUpdate('stock_items', itemId, {
-          attributes: { ...(item?.attributes || {}), unit_cost: invUnitCost },
+          attributes: { ...attrs, unit_cost: invUnitCost, ...(keepOpening ? { opening_unit_cost: keepOpening } : {}) },
         }).catch(() => {});
       }
 
