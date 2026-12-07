@@ -917,13 +917,9 @@ function _buildUnallocatedPanel(pendingMovements, items, sessionById, locations 
           <div style="font-size:11px;color:var(--hint)">${crop}</div>
         </div>
         <div style="font-weight:600;color:var(--ink)">${fQty(m)}</div>
-        ${locations.length
-          ? `<div><select class="form-select sd-alloc-loc" data-movement-id="${m.id}" style="font-size:11px;width:100%">
-               <option value="">Select location…</option>${locOpts}
-             </select></div>
-             <div><button class="btn btn-sm btn-primary sd-alloc-btn" data-movement-id="${m.id}"
-               style="font-size:11px;opacity:.4;pointer-events:none;white-space:nowrap">Allocate →</button></div>`
-          : `<div style="color:var(--hint);font-size:11px">No locations set up</div><div></div>`}
+        <div style="font-size:11px;color:var(--hint)">Taken from the variety's stock</div>
+        <div><button class="btn btn-sm btn-primary sd-alloc-btn" data-movement-id="${m.id}"
+          style="font-size:11px;white-space:nowrap">Allocate →</button></div>
       </div>`;
   }).join('');
 
@@ -1035,20 +1031,9 @@ function _wireButtons(container, wrap, farm, items, locations, period, allPeriod
   });
 
   // Unallocated planting session allocation
-  wrap.querySelectorAll('.sd-alloc-loc').forEach(sel => {
-    sel.addEventListener('change', () => {
-      const btn = wrap.querySelector(`.sd-alloc-btn[data-movement-id="${sel.dataset.movementId}"]`);
-      if (!btn) return;
-      btn.style.opacity       = sel.value ? '1'    : '.4';
-      btn.style.pointerEvents = sel.value ? 'auto' : 'none';
-    });
-  });
-
   wrap.querySelectorAll('.sd-alloc-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       const movId = btn.dataset.movementId;
-      const locId = wrap.querySelector(`.sd-alloc-loc[data-movement-id="${movId}"]`)?.value;
-      if (!locId) return;
       btn.disabled = true;
       btn.textContent = 'Saving…';
       try {
@@ -1065,7 +1050,7 @@ function _wireButtons(container, wrap, farm, items, locations, period, allPeriod
           itemId = matched?.id || null;
         }
         if (!itemId) throw new Error('Could not determine seed variety — ensure planting rows have a variety selected.');
-        const patch = { item_id: itemId, location_id: locId };
+        const patch = { item_id: itemId };
         // The seed ledger is in kg. Operations records planting usage in bags
         // (or t) — convert on allocation so the right quantity comes off.
         const rawQty = parseFloat(mov?.qty) || 0;
@@ -1081,6 +1066,23 @@ function _wireButtons(container, wrap, farm, items, locations, period, allPeriod
           patch.unit = 'kg';
         }
         const effDate = _openDateFor(mov?.occurred_on);
+
+        // Take it from wherever this variety's stock is (seed stock may have no
+        // location). Pick the location with the most kg on hand at the usage date.
+        const useKg = patch.qty ?? (parseFloat(mov?.qty) || 0);
+        const byLoc = new Map();
+        _allSeedMovements
+          .filter(x => x.item_id === itemId && x.occurred_on <= effDate)
+          .forEach(x => byLoc.set(x.location_id || null, (byLoc.get(x.location_id || null) || 0) + (parseFloat(x.signed_qty) || 0)));
+        const best = [...byLoc.entries()].sort((a, b) => b[1] - a[1])[0];
+        const itemName = items.find(i => i.id === itemId)?.name || 'this variety';
+        if (!best || best[1] <= 0) {
+          throw new Error(`No ${itemName} on hand at ${effDate}. Check its opening balance or delivery is dated on or before the planting date.`);
+        }
+        if (best[1] < useKg) {
+          throw new Error(`Only ${Math.round(best[1]).toLocaleString('en-AU')} kg of ${itemName} on hand at ${effDate}, but this usage is ${Math.round(useKg).toLocaleString('en-AU')} kg. A delivery may be missing or dated later.`);
+        }
+        patch.location_id = best[0];
         if (mov?.occurred_on && effDate !== mov.occurred_on) {
           // Used in a closed month: post it as a late entry in the next open month
           patch.occurred_on = effDate;
