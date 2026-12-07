@@ -1214,7 +1214,9 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
 
   const rowsHtml = items.map(item => {
     const count   = countByItem[item.id];
-    const kpb     = parseFloat(item.attributes?.kg_per_bag) || null;
+    // kg per bag: variety setting, else the bag size in its name ("20KG", "10 x 20 kg bags", "20KS")
+    const nameKpb = (() => { const mm = (item.name || '').match(/(\d+(?:\.\d+)?)\s*k[gs]\b/i); return mm ? parseFloat(mm[1]) : null; })();
+    const kpb     = parseFloat(item.attributes?.kg_per_bag) || nameKpb || null;
     const hasCount= count?.physical_qty != null;
     const variance= hasCount ? (count.physical_qty - count.system_qty) : null;
 
@@ -1238,14 +1240,20 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
         <td style="padding:10px 14px;text-align:center">${systemDisplay}</td>
         <td style="padding:10px 14px">
           ${isOpen ? `
-            <div style="display:flex;gap:6px;align-items:center">
-              <input class="form-input sd-count-input" type="number" min="0" step="1"
+            <div class="sd-count-row" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <input class="form-input sd-count-bags" type="number" min="0" step="1"
+                value="${hasCount && kpb && Number.isInteger(count.physical_qty / kpb) ? count.physical_qty / kpb : ''}"
+                placeholder="Bags" style="width:74px;font-size:13px;text-align:right">
+              <span style="font-size:12px;color:var(--hint)">bags ×</span>
+              <input class="form-input sd-count-kpb" type="number" min="0" step="0.1"
+                value="${kpb ?? ''}" placeholder="kg/bag" style="width:64px;font-size:12px;text-align:right">
+              <span style="font-size:12px;color:var(--hint)">kg =</span>
+              <input class="form-input sd-count-input" type="number" min="0" step="0.1"
                 data-item-id="${item.id}" data-count-id="${count?.id || ''}"
                 value="${hasCount ? count.physical_qty : ''}"
-                placeholder="Enter kg…"
-                style="width:110px;font-size:13px;text-align:right">
+                placeholder="kg"
+                style="width:96px;font-size:13px;text-align:right;font-weight:600">
               <span style="font-size:12px;color:var(--hint)">kg</span>
-              ${kpb ? `<span style="font-size:11px;color:var(--hint)">(${kpb} kg/bag)</span>` : ''}
             </div>` : `
             <span style="font-size:13px;font-weight:600;color:var(--ink)">${hasCount ? fKg(count.physical_qty) : '—'}</span>`}
         </td>
@@ -1253,7 +1261,7 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
       </tr>`;
   }).join('');
 
-  openModal({
+  const countModal = openModal({
     title: `📋 Physical Stocktake — ${periodLabel}`,
     wide: true,
     bodyHTML: `
@@ -1326,6 +1334,35 @@ async function _showCountEntryUI(container, farm, items, period, allPeriods, ses
         await _render(container, farm, period, allPeriods);
       }
     },
+  });
+
+  // Bags × kg/bag → kg, and save each count as it's entered (closing the
+  // window no longer loses what's been typed).
+  const root = countModal?.overlay || document;
+  root.querySelectorAll('.sd-count-row').forEach(row => {
+    const bagsEl = row.querySelector('.sd-count-bags');
+    const kpbEl  = row.querySelector('.sd-count-kpb');
+    const kgEl   = row.querySelector('.sd-count-input');
+    const save = async () => {
+      const countId = kgEl.dataset.countId;
+      if (!countId) return;
+      const v = kgEl.value.trim();
+      await dbUpdate('stocktake_counts', countId, {
+        physical_qty: v === '' ? null : parseFloat(v),
+        counted_at:   new Date().toISOString(),
+      }).catch(e => toast('Count not saved: ' + e.message, 'error'));
+    };
+    const fromBags = () => {
+      const b = parseFloat(bagsEl.value), k = parseFloat(kpbEl.value);
+      if (bagsEl.value === '') return;
+      if (!isNaN(b) && !isNaN(k)) kgEl.value = Math.round(b * k * 10) / 10;
+    };
+    bagsEl.addEventListener('input', fromBags);
+    kpbEl.addEventListener('input', fromBags);
+    bagsEl.addEventListener('change', save);
+    kpbEl.addEventListener('change', save);
+    kgEl.addEventListener('input', () => { bagsEl.value = ''; });
+    kgEl.addEventListener('change', save);
   });
 }
 
