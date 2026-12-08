@@ -1925,24 +1925,57 @@ export async function writeSessionSeedUsage(farm, session) {
   } catch { /* ignore */ }
   if (existing.length > 0) return;
 
-  const sessionDate = session.session_date || session.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10);
   const fieldLabel  = `${session.field_name}${session.sub_block ? ' · ' + session.sub_block : ''}`;
   const varLabel    = session.variety ? ` (${session.variety})` : '';
 
+  // Date the usage by when it was actually planted: the planting rows' dates,
+  // never the day the session was entered. A session that runs across a month
+  // end is split by hectares so each month carries its own seed used.
+  let rows = [];
   try {
-    await dbInsert('stock_movements', {
-      farm_id:       farm.id,
-      item_id:       null,
-      location_id:   null,
-      movement_type: 'usage',
-      qty,
-      unit,
-      kg_per_bag:    parseFloat(session.kg_per_bag) || null,
-      occurred_on:   sessionDate,
-      note:          `Planting — ${fieldLabel}${varLabel}`,
-      source_system: 'operations',
-      source_ref:    session.id,
-    });
+    rows = await dbSelect('planting_rows', `session_id=eq.${session.id}&select=row_date,hectares&order=row_date.asc`);
+  } catch { /* fall back below */ }
+  const dated = rows.filter(r => r.row_date);
+  const byMonth = new Map();   // 'YYYY-MM' → { ha, lastDate }
+  dated.forEach(r => {
+    const k = r.row_date.slice(0, 7);
+    const cur = byMonth.get(k) || { ha: 0, lastDate: r.row_date };
+    cur.ha += parseFloat(r.hectares) || 0;
+    if (r.row_date > cur.lastDate) cur.lastDate = r.row_date;
+    byMonth.set(k, cur);
+  });
+
+  let chunks;
+  if (byMonth.size === 0) {
+    chunks = [{ date: session.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10), qty }];
+  } else {
+    const months  = [...byMonth.values()];
+    const totalHa = months.reduce((s, m) => s + m.ha, 0);
+    let left = qty;
+    chunks = months.map((m, i) => {
+      const share = i === months.length - 1 ? left
+        : Math.round((totalHa > 0 ? qty * m.ha / totalHa : qty / months.length) * 1000) / 1000;
+      left = Math.round((left - share) * 1000) / 1000;
+      return { date: m.lastDate, qty: share };
+    }).filter(c => c.qty > 0);
+  }
+
+  try {
+    for (const c of chunks) {
+      await dbInsert('stock_movements', {
+        farm_id:       farm.id,
+        item_id:       null,
+        location_id:   null,
+        movement_type: 'usage',
+        qty:           c.qty,
+        unit,
+        kg_per_bag:    parseFloat(session.kg_per_bag) || null,
+        occurred_on:   c.date,
+        note:          `Planting — ${fieldLabel}${varLabel}${chunks.length > 1 ? ` · ${c.date.slice(0, 7)} share` : ''}`,
+        source_system: 'operations',
+        source_ref:    session.id,
+      });
+    }
   } catch (e) {
     console.warn('[CFM] writeSessionSeedUsage failed (non-fatal):', e.message);
   }
