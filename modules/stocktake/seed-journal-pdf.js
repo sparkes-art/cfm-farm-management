@@ -72,9 +72,15 @@ export function buildJournalPdf(jsPDF, d) {
   const posted = d.status === 'posted';
 
   // ── Header ─────────────────────────────────────────────────────────────
-  text('Customised Farm Management', M, y + 3, { size: 8, color: HINT });
+  if (d.logo) {
+    // assets/logo-dark.png is 321 x 82 px
+    try { doc.addImage(d.logo, 'PNG', M, y, 44, 44 * 82 / 321); }
+    catch { text('Customised Farm Management', M, y + 3, { size: 8, color: HINT }); }
+  } else {
+    text('Customised Farm Management', M, y + 3, { size: 8, color: HINT });
+  }
   text(`Generated ${when(new Date().toISOString())}${d.preparedBy ? ' by ' + d.preparedBy : ''}`, W - M, y + 3, { size: 8, color: HINT, align: 'right' });
-  y += 10;
+  y += d.logo ? 19 : 10;
   text(`Seed EOM Journal - ${d.farmName} - ${d.label}`, M, y, { size: 16, bold: true });
   y += 6;
   const status = posted
@@ -220,8 +226,17 @@ export function buildJournalPdf(jsPDF, d) {
 }
 
 /** Build and download the PDF in the browser. */
+async function loadLogo() {
+  try {
+    const res = await fetch('/assets/logo-dark.png');
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.onerror = () => r(null); fr.readAsDataURL(blob); });
+  } catch { return null; }
+}
+
 export async function downloadJournalPdf(d) {
-  const jsPDF = await getJsPDF();
-  const doc = buildJournalPdf(jsPDF, d);
+  const [jsPDF, logo] = await Promise.all([getJsPDF(), loadLogo()]);
+  const doc = buildJournalPdf(jsPDF, { ...d, logo });
   doc.save(d.fileName || 'Seed_EOM_Journal.pdf');
 }
