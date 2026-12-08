@@ -51,13 +51,21 @@ CREATE TABLE IF NOT EXISTS crop_stands (
 CREATE INDEX IF NOT EXISTS crop_stands_farm ON crop_stands (farm_id, paddock_name);
 
 ALTER TABLE crop_stands ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "crop_stands_select" ON crop_stands;
+DROP POLICY IF EXISTS "crop_stands_insert" ON crop_stands;
+DROP POLICY IF EXISTS "crop_stands_update" ON crop_stands;
+DROP POLICY IF EXISTS "crop_stands_delete" ON crop_stands;
 CREATE POLICY "crop_stands_select" ON crop_stands FOR SELECT USING (can_read(farm_id));
 CREATE POLICY "crop_stands_insert" ON crop_stands FOR INSERT WITH CHECK (can_write(farm_id));
 CREATE POLICY "crop_stands_update" ON crop_stands FOR UPDATE USING (can_write(farm_id)) WITH CHECK (can_write(farm_id));
 CREATE POLICY "crop_stands_delete" ON crop_stands FOR DELETE USING (can_write(farm_id));
 
-ALTER PUBLICATION supabase_realtime ADD TABLE crop_stands;
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE crop_stands;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 
+DROP TRIGGER IF EXISTS crop_stands_updated_at ON crop_stands;
 CREATE TRIGGER crop_stands_updated_at
   BEFORE UPDATE ON crop_stands
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
