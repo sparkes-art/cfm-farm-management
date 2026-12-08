@@ -957,6 +957,12 @@ function renderCropPlan() {
   // Rebuilt crop plan (crop-plan.js): one season at a time, Summer / Winter.
   renderCropPlanView({
     el, entries: allCropPlan, paddocks: allPaddocks, cropTypes: _planCropTypes(),
+    // Full rows (is_permanent / permanent_kind / renew_years). A name under two commodities
+    // counts as permanent if either row is flagged.
+    cropTypeRows: Object.values(getCropTypes().reduce((m, ct) => {
+      if (!m[ct.name] || (ct.is_permanent && !m[ct.name].is_permanent)) m[ct.name] = ct;
+      return m;
+    }, {})),
     refresh: refreshAll, syncOps: syncCropPlanFromOps,
   });
 }
