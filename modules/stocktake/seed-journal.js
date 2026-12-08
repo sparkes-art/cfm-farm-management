@@ -20,6 +20,7 @@
 import { dbSelect, dbInsert, dbUpdate, dbDelete, getSession } from '../../js/supabase-client.js?v=1794969436166';
 import { canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal } from '../../js/ui.js?v=1794969436166';
+import { downloadJournalPdf } from './seed-journal-pdf.js?v=1794969436166';
 
 const GROUPS = ['Cotton', 'Grass', 'Other'];
 const esc  = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -46,24 +47,105 @@ export function openingCost(item, itemMoves, costByMovement) {
   return !hasCostedDelivery && !isNaN(uc) && uc > 0 ? uc : null;
 }
 
-/** Weighted-average $/kg over costed inflows up to periodEnd. */
-export function defaultRate(item, itemMoves, costByMovement, periodEnd) {
-  let kg = 0, val = 0, n = 0;
+/**
+ * Every inflow up to periodEnd with the cost the weighted average uses.
+ * cost is null for inflows with no cost on file (they're left out of the average).
+ */
+export function rateInflows(item, itemMoves, costByMovement, periodEnd) {
+  const out = [];
   const sorted = [...itemMoves].sort((a, b) => (a.occurred_on || '').localeCompare(b.occurred_on || ''));
   sorted.forEach((m, idx) => {
     if (periodEnd && m.occurred_on > periodEnd) return;
     const q = parseFloat(m.signed_qty) || 0;
     if (q <= 0) return;
-    let cost = costByMovement[m.id];
     const isOpening = m.movement_type === 'adjustment' && (m.reason_code === 'opening_balance' || idx === 0);
-    if (cost == null && isOpening) cost = openingCost(item, itemMoves, costByMovement);
-    if (cost == null || isNaN(cost)) return;
-    kg += q; val += q * cost; n++;
+    let cost = costByMovement[m.id];
+    let source = cost != null ? 'Invoice cost' : null;
+    if (cost == null && isOpening) {
+      cost = openingCost(item, itemMoves, costByMovement);
+      if (cost != null) source = 'Opening stock cost';
+    }
+    if (cost != null && isNaN(cost)) cost = null;
+    out.push({
+      date: m.occurred_on, type: isOpening ? 'Opening balance' : _typeLabel(m),
+      ref: m.source_ref || '', kg: Math.round(q * 1000) / 1000,
+      cost, value: cost != null ? r2(q * cost) : null, source: source || 'No cost on file',
+    });
+  });
+  return out;
+}
+
+/** Weighted-average $/kg over costed inflows up to periodEnd. */
+export function defaultRate(item, itemMoves, costByMovement, periodEnd) {
+  let kg = 0, val = 0, n = 0;
+  rateInflows(item, itemMoves, costByMovement, periodEnd).forEach(f => {
+    if (f.cost == null) return;
+    kg += f.kg; val += f.kg * f.cost; n++;
   });
   if (kg > 0) return { rate: Math.round((val / kg) * 10000) / 10000, basis: `Weighted avg · ${n} costed inflow${n === 1 ? '' : 's'}` };
   const uc = parseFloat(item.attributes?.unit_cost);
   if (uc) return { rate: uc, basis: 'Latest invoice cost' };
   return { rate: null, basis: 'No cost on file — enter a rate' };
+}
+
+function _typeLabel(m) {
+  if (m.movement_type === 'adjustment' && m.reason_code === 'opening_balance') return 'Opening balance';
+  return ({ delivery: 'Delivery', usage: 'Planting usage', adjustment: 'Adjustment', write_off: 'Write-off',
+            transfer_in: 'Transfer in', transfer_out: 'Transfer out', sale: 'Sale' })[m.movement_type] || m.movement_type;
+}
+const _dayBefore = d => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() - 1); return x.toISOString().slice(0, 10); };
+
+/**
+ * Full month workings for one variety — what the PDF shows.
+ * sessionsById: planting_sessions by id; rowsBySession: planting_rows by session id.
+ */
+export function itemWorkings({ item, moves, costByMovement, periodStart, periodEnd, sessionsById = {}, rowsBySession = {}, count = null }) {
+  const sorted = [...moves].sort((a, b) => (a.occurred_on || '').localeCompare(b.occurred_on || ''));
+  const openKg = sorted.filter(m => m.occurred_on < periodStart).reduce((s, m) => s + (parseFloat(m.signed_qty) || 0), 0);
+  const openRate = openKg > 0 ? defaultRate(item, moves, costByMovement, _dayBefore(periodStart)).rate : null;
+
+  const inPeriod = sorted.filter(m => m.occurred_on >= periodStart && m.occurred_on <= periodEnd);
+  const movements = inPeriod.map(m => {
+    const q = parseFloat(m.signed_qty) || 0;
+    const row = { date: m.occurred_on, type: _typeLabel(m), kg: Math.round(q * 1000) / 1000,
+                  cost: costByMovement[m.id] ?? null, detail: m.note || '', ref: m.source_ref || '' };
+    if (m.movement_type === 'delivery') {
+      row.detail = [m.source_ref ? `Ref ${m.source_ref}` : '', m.note || ''].filter(Boolean).join(' · ');
+    }
+    if (m.movement_type === 'usage') {
+      const ses = sessionsById[m.source_ref];
+      const month = (m.occurred_on || '').slice(0, 7);
+      const prs = (rowsBySession[m.source_ref] || []).filter(r => !r.row_date || r.row_date.slice(0, 7) === month);
+      const ha = prs.reduce((s, r) => s + (parseFloat(r.hectares) || 0), 0);
+      const dates = prs.map(r => r.row_date).filter(Boolean).sort();
+      const kpb = parseFloat(m.kg_per_bag) || null;
+      row.planting = {
+        field: ses ? `${ses.field_name || ''}${ses.sub_block ? ' · ' + ses.sub_block : ''}` : '',
+        variety: ses?.variety || '', commodity: ses?.commodity || '',
+        first_date: dates[0] || null, last_date: dates[dates.length - 1] || null,
+        ha: Math.round(ha * 100) / 100,
+        bags: kpb ? Math.round((Math.abs(q) / kpb) * 100) / 100 : null, kg_per_bag: kpb,
+        kg: Math.round(Math.abs(q) * 1000) / 1000,
+        kg_per_ha: ha > 0 ? Math.round((Math.abs(q) / ha) * 100) / 100 : null,
+      };
+      row.detail = [row.planting.field, row.planting.variety].filter(Boolean).join(' · ') || 'Planting session';
+    }
+    return row;
+  });
+
+  const inKg  = movements.filter(r => r.kg > 0).reduce((s, r) => s + r.kg, 0);
+  const outKg = movements.filter(r => r.kg < 0).reduce((s, r) => s - r.kg, 0);
+  const closeKg = openKg + inKg - outKg;
+  return {
+    opening: { kg: Math.round(openKg * 1000) / 1000, rate: openRate, value: openRate != null ? r2(openKg * openRate) : null, as_at: _dayBefore(periodStart) },
+    movements,
+    in_kg: Math.round(inKg * 1000) / 1000,
+    out_kg: Math.round(outKg * 1000) / 1000,
+    closing_kg: Math.round(closeKg * 1000) / 1000,
+    count_kg: count?.physical_qty != null ? parseFloat(count.physical_qty) : null,
+    count_system_kg: count?.system_qty != null ? parseFloat(count.system_qty) : null,
+    rate_inflows: rateInflows(item, moves, costByMovement, periodEnd),
+  };
 }
 
 /**
@@ -138,7 +220,7 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
     [existing, movements, costs, counts, unallocated, farmRow] = await Promise.all([
       dbSelect('stock_journals', `farm_id=eq.${farm.id}&category=eq.seed&period_year=eq.${periodYear}&period_month=eq.${periodMonth}&limit=1`),
       itemIds.length
-        ? dbSelect('stock_movements', `farm_id=eq.${farm.id}&item_id=in.(${itemIds.join(',')})&select=id,item_id,location_id,movement_type,signed_qty,occurred_on,reason_code&order=occurred_on.asc`)
+        ? dbSelect('stock_movements', `farm_id=eq.${farm.id}&item_id=in.(${itemIds.join(',')})&select=id,item_id,location_id,movement_type,signed_qty,qty,unit,kg_per_bag,occurred_on,reason_code,source_ref,source_system,note&order=occurred_on.asc`)
         : [],
       dbSelect('delivery_costs', `farm_id=eq.${farm.id}&select=movement_id,unit_cost`).catch(() => []),
       session ? dbSelect('stocktake_counts', `session_id=eq.${session.id}&select=item_id,system_qty,physical_qty`) : [],
@@ -166,9 +248,27 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
   } catch { /* Xero not connected — free-text codes */ }
   const acctName = code => xeroAccounts.find(a => a.Code === code)?.Name || '';
 
+  // ── Planting sessions behind this month's usage (for the PDF workings) ──
+  const usageRefs = [...new Set(movements
+    .filter(m => m.movement_type === 'usage' && m.source_ref && m.occurred_on >= periodStart && m.occurred_on <= periodEnd)
+    .map(m => m.source_ref))];
+  let sessionsById = {}, rowsBySession = {};
+  if (usageRefs.length) {
+    const [ses, prs] = await Promise.all([
+      dbSelect('planting_sessions', `id=in.(${usageRefs.join(',')})&select=id,field_name,sub_block,commodity,variety`).catch(() => []),
+      dbSelect('planting_rows', `session_id=in.(${usageRefs.join(',')})&select=session_id,row_date,hectares`).catch(() => []),
+    ]);
+    sessionsById = Object.fromEntries(ses.map(x => [x.id, x]));
+    prs.forEach(r => { (rowsBySession[r.session_id] ||= []).push(r); });
+  }
+
   // ── Per-variety rows ─────────────────────────────────────────────────────
   const costByMovement = Object.fromEntries((costs || []).map(c => [c.movement_id, parseFloat(c.unit_cost)]));
   const countByItem    = Object.fromEntries((counts || []).map(c => [c.item_id, c]));
+  const workingsByItem = Object.fromEntries(items.map(item => [item.id, itemWorkings({
+    item, moves: movements.filter(m => m.item_id === item.id), costByMovement,
+    periodStart, periodEnd, sessionsById, rowsBySession, count: countByItem[item.id],
+  })]));
   const savedRate      = Object.fromEntries((existing?.item_lines || []).map(l => [l.item_id, l.rate]));
 
   const rows = items.map(item => {
@@ -184,10 +284,24 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
       used_kg: Math.round(used * 100) / 100,
       variance_kg: Math.round(variance * 100) / 100,
       rate: savedRate[item.id] ?? def.rate,
-      default_rate: def.rate, basis: savedRate[item.id] != null && savedRate[item.id] !== def.rate ? 'Edited' : def.basis,
+      default_rate: def.rate, default_basis: def.basis,
+      basis: savedRate[item.id] != null && savedRate[item.id] !== def.rate ? 'Edited' : def.basis,
       location_id: lastLoc,
+      detail: workingsByItem[item.id],
     };
   }).filter(r => r.used_kg || r.variance_kg);
+
+  // Varieties with stock but nothing to journal — still listed in the PDF stock summary
+  const summaryOnly = items
+    .filter(item => !rows.some(r => r.item_id === item.id))
+    .map(item => {
+      const w = workingsByItem[item.id];
+      if (!w.opening.kg && !w.movements.length && !w.closing_kg) return null;
+      return { item_id: item.id, name: item.name, group: groupOf(item), used_kg: 0, variance_kg: 0,
+               rate: null, usage_value: null, variance_value: null, summary_only: true,
+               closing_rate: defaultRate(item, movements.filter(m => m.item_id === item.id), costByMovement, periodEnd).rate,
+               detail: w };
+    }).filter(Boolean);
 
   const posted   = existing?.status === 'posted';
   const editable = canWrite() && !posted;
@@ -260,6 +374,7 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
       </div>
 
       <div id="sj-actions" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;border-top:1px solid var(--border);padding-top:12px">
+        <button class="btn btn-secondary btn-sm" id="sj-pdf">⬇ PDF report</button>
         <button class="btn btn-secondary btn-sm" id="sj-csv">⬇ Export CSV for Xero</button>
         ${editable ? `
           <button class="btn btn-secondary btn-sm" id="sj-save">Save draft</button>
@@ -352,8 +467,12 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
       farm_id: farm.id, category: 'seed', period_year: periodYear, period_month: periodMonth,
       period_id: period.id || null, stocktake_session_id: session?.id || null,
       journal_date: periodEnd, narration,
-      item_lines: current.itemLines.map(({ item_id, name, group, used_kg, variance_kg, rate, usage_value, variance_value, location_id }) =>
-        ({ item_id, name, group, used_kg, variance_kg, rate, usage_value, variance_value, location_id })),
+      item_lines: [
+        ...current.itemLines.map(({ item_id, name, group, used_kg, variance_kg, rate, usage_value, variance_value, location_id, default_rate, default_basis, detail }) =>
+          ({ item_id, name, group, used_kg, variance_kg, rate, usage_value, variance_value, location_id,
+             default_rate, rate_basis: rate === default_rate ? default_basis : 'Edited before posting', detail })),
+        ...summaryOnly,
+      ],
       journal_lines: current.lines.map(l => ({ ...l, account_name: acctName(l.account_code) || l.account_name || '' })),
       total_debit: current.totalDebit,
     };
@@ -391,6 +510,43 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
 
   const busy = (on) => root.querySelectorAll('#sj-actions button').forEach(b => { b.disabled = on; });
 
+  // PDF of the journal and its workings. Posted journals use exactly what was saved.
+  const makePdf = async (journalRow) => {
+    const j = journalRow || existing;
+    const isPosted = j?.status === 'posted';
+    const itemLinesForPdf = isPosted || (j && j.item_lines?.length && !editable)
+      ? (j.item_lines || [])
+      : [
+          ...current.itemLines.map(l => ({ ...l, rate_basis: l.rate === l.default_rate ? l.default_basis : 'Edited' })),
+          ...summaryOnly,
+        ];
+    const linesForPdf = isPosted ? (j.journal_lines || [])
+      : current.lines.map(l => ({ ...l, account_name: acctName(l.account_code) || l.account_name || '' }));
+    await downloadJournalPdf({
+      farmName: farm.name, farmId: farm.id, label, periodStart, periodEnd, narration,
+      journalDate: periodEnd,
+      status: isPosted ? 'posted' : 'draft',
+      postedVia: j?.posted_via || null, postedAt: j?.posted_at || null, xeroId: j?.xero_journal_id || null,
+      countFinalisedAt: session?.finalised_at || null,
+      preparedBy: getSession()?.user?.email || '',
+      lines: linesForPdf,
+      items: itemLinesForPdf,
+      fileName: `${farm.name.replace(/[^A-Za-z0-9]+/g, '_')}_Seed_EOM_${periodYear}-${String(periodMonth).padStart(2, '0')}${isPosted ? '' : '_DRAFT'}.pdf`,
+    });
+  };
+  const pdfAfterPost = async () => {
+    try {
+      const fresh = await dbSelect('stock_journals', `id=eq.${existing.id}&limit=1`);
+      await makePdf(fresh[0] || existing);
+    } catch (e) { toast('Journal posted, but the PDF failed: ' + e.message + '. Reopen the journal and click PDF report.', 'error'); }
+  };
+
+  root.querySelector('#sj-pdf')?.addEventListener('click', async () => {
+    busy(true);
+    try { await makePdf(); } catch (e) { toast('PDF failed: ' + e.message, 'error'); }
+    busy(false);
+  });
+
   root.querySelector('#sj-csv')?.addEventListener('click', () => {
     const csv  = journalCsv(narration, periodEnd, current.lines);
     const blob = new Blob([csv], { type: 'text/csv' });
@@ -421,7 +577,8 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
         status: 'posted', posted_via: 'manual', posted_at: new Date().toISOString(),
         posted_by: getSession()?.user?.id || null, adjustment_movement_ids: ids,
       });
-      toast('Journal locked as posted', 'success');
+      toast('Journal locked as posted — downloading PDF', 'success');
+      await pdfAfterPost();
       close(); onChange?.();
     } catch (e) {
       await removeAdjustments(ids);
@@ -443,7 +600,8 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Push failed (${res.status})`);
-      toast('Journal sent to Xero as a draft', 'success');
+      toast('Journal sent to Xero as a draft — downloading PDF', 'success');
+      await pdfAfterPost();
       close(); onChange?.();
     } catch (e) {
       if (ids.length) {
