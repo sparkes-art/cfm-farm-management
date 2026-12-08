@@ -92,6 +92,7 @@ export function buildJournalPdf(jsPDF, d) {
     ...(posted && d.postedBy ? [[d.postedVia === 'xero' ? 'Pushed to Xero by' : 'Marked as entered by', d.postedBy]] : []),
     ...(d.xeroId ? [['Xero manual journal ID', d.xeroId]] : []),
     ['Tax', 'All lines BAS Excluded'],
+    ...(d.recalculatedAt ? [['Workings', `Rebuilt from stock records on ${when(d.recalculatedAt)} - this journal was saved before workings were stored with it`]] : []),
   ];
   meta.forEach(([k, v]) => { text(k, M, y + 3, { size: 8.5, color: HINT }); text(v, M + 45, y + 3, { size: 8.5 }); y += 4.4; });
   if (!posted) {

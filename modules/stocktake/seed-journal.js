@@ -514,12 +514,39 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
   const makePdf = async (journalRow) => {
     const j = journalRow || existing;
     const isPosted = j?.status === 'posted';
-    const itemLinesForPdf = isPosted || (j && j.item_lines?.length && !editable)
+    let itemLinesForPdf = isPosted || (j && j.item_lines?.length && !editable)
       ? (j.item_lines || [])
       : [
           ...current.itemLines.map(l => ({ ...l, rate_basis: l.rate === l.default_rate ? l.default_basis : 'Edited' })),
           ...summaryOnly,
         ];
+
+    // Journals saved before workings were stored have no detail: rebuild it from
+    // the stock records, leaving out the variance adjustments the posting wrote.
+    let recalculatedAt = null;
+    if (itemLinesForPdf.some(l => !l.detail)) {
+      const excl = new Set(j?.adjustment_movement_ids || []);
+      const keep = m => !excl.has(m.id) && !(j && m.movement_type === 'adjustment' && m.source_ref === j.id);
+      const movesFor = item => movements.filter(m => m.item_id === item.id && keep(m));
+      const wFor = item => itemWorkings({ item, moves: movesFor(item), costByMovement,
+        periodStart, periodEnd, sessionsById, rowsBySession, count: countByItem[item.id] });
+      const saved = new Set(itemLinesForPdf.map(l => l.item_id));
+      itemLinesForPdf = itemLinesForPdf.map(l => {
+        if (l.detail) return l;
+        const it = items.find(i => i.id === l.item_id);
+        if (!it) return l;
+        const def = defaultRate(it, movesFor(it), costByMovement, periodEnd);
+        return { ...l, detail: wFor(it), default_rate: l.default_rate ?? def.rate,
+                 rate_basis: l.rate_basis || (l.rate === def.rate ? def.basis : 'Edited before posting') };
+      });
+      items.filter(it => !saved.has(it.id)).forEach(it => {
+        const w = wFor(it);
+        if (!w.opening.kg && !w.movements.length && !w.closing_kg) return;
+        itemLinesForPdf.push({ item_id: it.id, name: it.name, group: groupOf(it), used_kg: 0, variance_kg: 0,
+          rate: null, summary_only: true, closing_rate: defaultRate(it, movesFor(it), costByMovement, periodEnd).rate, detail: w });
+      });
+      recalculatedAt = new Date().toISOString();
+    }
     // Names for the people involved (user_profiles.full_name; email for the current user as fallback)
     const me = getSession()?.user;
     const ids = [...new Set([j?.posted_by, j?.created_by, session?.finalised_by].filter(Boolean))];
@@ -539,6 +566,7 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
       status: isPosted ? 'posted' : 'draft',
       postedVia: j?.posted_via || null, postedAt: j?.posted_at || null, xeroId: j?.xero_journal_id || null,
       countFinalisedAt: session?.finalised_at || null,
+      recalculatedAt,
       countFinalisedBy: nameOf(session?.finalised_by),
       postedBy:   isPosted ? nameOf(j?.posted_by) : '',
       draftedBy:  nameOf(j?.created_by),
