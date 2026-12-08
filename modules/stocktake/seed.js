@@ -178,6 +178,8 @@ function _injectStyles() {
     .sd-stat-label { font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--hint);margin-bottom:4px; }
     .sd-stat-value { font-size:20px;font-weight:700;color:var(--ink); }
     .sd-stat-sub   { font-size:11px;color:var(--hint);margin-top:2px;min-height:14px; }
+    /* Header month picker is white-on-navy; the open list must be dark-on-light */
+    #sd-period-select option { color:#1a2535;background:#fff; }
     .sd-alert-banner {
       border-radius:10px;border:1px solid #d97706;background:#fffbeb;
       padding:14px 16px;display:flex;align-items:center;gap:12px;margin-bottom:16px;
