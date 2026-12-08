@@ -62,6 +62,9 @@
 [functions.xero-push-journal]
   timeout = 26
 
+[functions.xero-account-balance]
+  timeout = 26
+
 [functions.push-livestock-prices]
   timeout = 30
 

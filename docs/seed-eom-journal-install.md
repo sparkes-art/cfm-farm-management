@@ -57,7 +57,10 @@ The code is already pushed to GitHub, and Netlify deploys it in about a minute. 
 ## Step 3 — Reconnect Xero, once per farm (1 minute each)
 
 1. **Settings → Farm Settings → Xero → Reconnect**.
-2. Xero's consent screen will now list **manual journals** as well as invoices. Approve it.
+2. Xero's consent screen will now list **manual journals** and **balance sheet** access as well as
+   invoices. Approve it. (Journals are for pushing the EOM journal; the balance sheet is for the
+   **Xero check** row on the seed page, which compares the system's closing seed value with your
+   Seed on Hand account.)
 3. Make sure the right organisation is selected (e.g. the Blackbull org for Blackbull).
 
 **Expected:** you land back in the app and the farm shows as connected.

@@ -730,13 +730,60 @@ async function _render(container, farm, period, allPeriods = []) {
     ${groupCardsHtml}
     ${movementsHtml}` : emptyHtml;
 
+  const xeroCheckHtml = periodEnd ? `<div id="sd-xero-check" style="margin:-12px 0 20px"></div>` : '';
+
   wrap.innerHTML =
     headerHtml +
     statBandHtml +
+    xeroCheckHtml +
     alertHtml +
     bodyHtml;
 
   _wireButtons(container, wrap, farm, items, locations, period, allPeriods, sessionById, pendingPlantingMovements, openSession, finalisedSession);
+  if (periodEnd) _loadXeroCheck(wrap, farm, periodEnd, mCloseVal, eomJournal);
+}
+
+// ── Xero check: system closing value vs Xero Seed on Hand balance ─────────
+async function _loadXeroCheck(wrap, farm, asAt, systemValue, eomJournal) {
+  const el = wrap.querySelector('#sd-xero-check');
+  if (!el) return;
+  const box = inner => `<div style="border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:10px 16px;display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:12px">${inner}</div>`;
+  const label = t => `<span style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--hint)">${t}</span>`;
+  const dateTxt = new Date(asAt + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
+
+  let code = farm.settings?.seedJournal?.inventory;
+  if (!code) {
+    const fr = await dbSelect('farms', `id=eq.${farm.id}&select=settings`).catch(() => []);
+    code = fr?.[0]?.settings?.seedJournal?.inventory;
+  }
+  if (!code) {
+    el.innerHTML = box(`${label('Xero check')}<span style="color:var(--hint)">Set the seed inventory account in the EOM Journal to compare this month's closing value with Xero.</span>`);
+    return;
+  }
+  el.innerHTML = box(`${label('Xero check')}<span style="color:var(--hint)">Loading Xero balance…</span>`);
+
+  let d;
+  try {
+    const r = await fetch(`/api/xero-account-balance?farm_id=${encodeURIComponent(farm.id)}&code=${encodeURIComponent(code)}&date=${asAt}`);
+    d = await r.json();
+  } catch (e) { d = { ok: false, error: e.message }; }
+  if (!d?.ok) {
+    el.innerHTML = box(`${label('Xero check')}<span style="color:var(--hint)">${esc(d?.error || 'Xero balance unavailable')}</span>`);
+    return;
+  }
+
+  const diff = Math.round((systemValue - d.balance) * 100) / 100;
+  const ok   = Math.abs(diff) < 1;
+  const posted = eomJournal?.status === 'posted';
+  const note = ok ? '✓ Agrees with Xero'
+    : !posted ? `This month's EOM journal isn't posted yet, so Xero won't include this month's seed movements.`
+    : `Check the EOM journal has been posted in Xero (drafts don't count), and whether any seed purchases were coded to a different account.`;
+  el.innerHTML = box(`
+    ${label('Xero check · ' + dateTxt)}
+    <span>System closing <strong>${fAud(systemValue)}</strong></span>
+    <span>Xero ${esc(d.code)} ${esc(d.name)} <strong>${fAud(d.balance)}</strong></span>
+    <span>Difference <strong style="color:${ok ? 'var(--green)' : 'var(--red)'}">${diff > 0 ? '+' : diff < 0 ? '−' : ''}${fAud(Math.abs(diff))}</strong></span>
+    <span style="color:${ok ? 'var(--green)' : 'var(--hint)'};flex-basis:100%;font-size:11px">${note}</span>`);
 }
 
 // ── Movements table (bottom of page, matching mockup) ─────────────────────
