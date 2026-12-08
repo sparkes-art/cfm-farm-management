@@ -6,6 +6,7 @@ import { dbSelect, dbInsert, dbUpdate, dbDelete, dbUpsert } from '../../js/supab
 import { getActiveFarm, getActiveSeason }         from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal, formatDate }            from '../../js/ui.js?v=1794969436166';
 import { loadCommodities, getCropTypes }           from '../../js/commodities.js?v=1794969436166';
+import { renderCropPlanView } from './crop-plan.js?v=1794969436166';
 
 // Deduplicated crop type names across all commodities — for the crop plan dropdown.
 // Cotton Irrigated appears once even though it may exist under both Cotton Lint and Cotton Seed.
@@ -951,6 +952,17 @@ async function syncCropPlanFromOps() {
 }
 
 function renderCropPlan() {
+  const el = document.getElementById('agro-tab-cropplan');
+  if (!el) return;
+  // Rebuilt crop plan (crop-plan.js): one season at a time, Summer / Winter.
+  renderCropPlanView({
+    el, entries: allCropPlan, paddocks: allPaddocks, cropTypes: _planCropTypes(),
+    refresh: refreshAll, syncOps: syncCropPlanFromOps,
+  });
+}
+
+// Previous paddock × season matrix — no longer rendered; kept for reference until the new view settles.
+function _renderCropPlanMatrixOld() {
   const el = document.getElementById('agro-tab-cropplan');
   if (!el) return;
 
