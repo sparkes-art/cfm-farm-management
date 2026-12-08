@@ -27,11 +27,16 @@ const sb = async (method, path, body = null) => {
       'apikey': SUPABASE_SERVICE_ROLE_KEY,
       'Authorization': `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
       'Content-Type': 'application/json',
-      'Prefer': method === 'POST' ? 'resolution=merge-duplicates return=minimal' : '',
+      'Prefer': method === 'POST' ? 'resolution=merge-duplicates,return=minimal' : '',
     },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok && method === 'GET') return res.json();
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    console.error(`[xero-auth] Supabase ${method} ${path} failed: ${res.status} ${detail}`);
+    throw new Error(`Saving the Xero connection failed (${res.status}): ${detail || res.statusText}`);
+  }
   return res;
 };
 
@@ -140,7 +145,16 @@ exports.handler = async (event) => {
     // it only ever retrieves the token for the requested farm. Deleting other tenants'
     // Xero connections would revoke those farms' API access, breaking their YTD data.
 
+    // Scopes Xero actually granted (from the access token) — shown on the callback page
+    let granted = [];
+    try {
+      const payload = JSON.parse(Buffer.from(tokens.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString());
+      granted = Array.isArray(payload.scope) ? payload.scope : String(payload.scope || '').split(' ');
+    } catch { /* not fatal */ }
+    console.log(`[xero-auth] farm=${farmId} granted scopes: ${granted.join(' ')}`);
+
     // Store tokens in Supabase — one row per farm, keyed on farm_id
+    try {
     await sb('POST', 'xero_tokens?on_conflict=farm_id', {
       farm_id: farmId,
       tenant_id: tenant?.tenantId,
@@ -150,12 +164,15 @@ exports.handler = async (event) => {
       expires_at: expiresAt,
       updated_at: new Date().toISOString(),
     });
+    } catch (e) {
+      return { statusCode: 500, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: e.message }) };
+    }
 
     // Return success JSON — callback HTML will redirect
     return {
       statusCode: 200,
       headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
-      body: JSON.stringify({ success: true, tenant_name: tenant?.tenantName, farm_id: farmId }),
+      body: JSON.stringify({ success: true, tenant_name: tenant?.tenantName, farm_id: farmId, scopes: granted }),
     };
   }
 
