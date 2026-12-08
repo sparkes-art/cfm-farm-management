@@ -16,7 +16,7 @@ const SCOPES = 'openid profile email accounting.invoices accounting.invoices.rea
 // Case-insensitive partial match against tenantName.
 const FARM_TENANT_KEYWORDS = {
   'farm_marapana_auski': ['auski'],
-  'farm_blackbull':      ['blackbull'],
+  'farm_blackbull':      ['blackbull operating'],   // not the Property Trust
   'farm_merrowie':       ['merrowie'],
 };
 
