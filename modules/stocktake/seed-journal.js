@@ -520,6 +520,17 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
           ...current.itemLines.map(l => ({ ...l, rate_basis: l.rate === l.default_rate ? l.default_basis : 'Edited' })),
           ...summaryOnly,
         ];
+    // Names for the people involved (user_profiles.full_name; email for the current user as fallback)
+    const me = getSession()?.user;
+    const ids = [...new Set([j?.posted_by, j?.created_by, session?.finalised_by].filter(Boolean))];
+    const profiles = ids.length
+      ? await dbSelect('user_profiles', `id=in.(${ids.join(',')})&select=id,full_name`).catch(() => [])
+      : [];
+    const nameOf = id => {
+      if (!id) return '';
+      const p = profiles.find(x => x.id === id);
+      return p?.full_name || (id === me?.id ? me?.email : '') || 'Unknown user';
+    };
     const linesForPdf = isPosted ? (j.journal_lines || [])
       : current.lines.map(l => ({ ...l, account_name: acctName(l.account_code) || l.account_name || '' }));
     await downloadJournalPdf({
@@ -528,7 +539,10 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
       status: isPosted ? 'posted' : 'draft',
       postedVia: j?.posted_via || null, postedAt: j?.posted_at || null, xeroId: j?.xero_journal_id || null,
       countFinalisedAt: session?.finalised_at || null,
-      preparedBy: getSession()?.user?.email || '',
+      countFinalisedBy: nameOf(session?.finalised_by),
+      postedBy:   isPosted ? nameOf(j?.posted_by) : '',
+      draftedBy:  nameOf(j?.created_by),
+      preparedBy: nameOf(me?.id) || me?.email || '',
       lines: linesForPdf,
       items: itemLinesForPdf,
       fileName: `${farm.name.replace(/[^A-Za-z0-9]+/g, '_')}_Seed_EOM_${periodYear}-${String(periodMonth).padStart(2, '0')}${isPosted ? '' : '_DRAFT'}.pdf`,

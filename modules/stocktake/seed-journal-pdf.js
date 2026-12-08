@@ -79,6 +79,7 @@ export function buildJournalPdf(jsPDF, d) {
   y += 6;
   const status = posted
     ? (d.postedVia === 'xero' ? `Pushed to Xero as a draft manual journal on ${when(d.postedAt)}` : `Entered in Xero manually; locked on ${when(d.postedAt)}`)
+      + (d.postedBy ? ` by ${d.postedBy}` : '')
     : 'DRAFT - not yet posted';
   text(status, M, y, { size: 9.5, bold: true, color: posted ? [21, 128, 61] : [180, 83, 9] });
   y += 5;
@@ -86,7 +87,9 @@ export function buildJournalPdf(jsPDF, d) {
     ['Period', `${day(d.periodStart)} to ${day(d.periodEnd)}`],
     ['Journal date', day(d.journalDate)],
     ['Narration', d.narration],
-    ['Physical count finalised', when(d.countFinalisedAt)],
+    ['Physical count finalised', when(d.countFinalisedAt) + (d.countFinalisedBy ? ` by ${d.countFinalisedBy}` : '')],
+    ...(d.draftedBy ? [['Journal drafted by', d.draftedBy]] : []),
+    ...(posted && d.postedBy ? [[d.postedVia === 'xero' ? 'Pushed to Xero by' : 'Marked as entered by', d.postedBy]] : []),
     ...(d.xeroId ? [['Xero manual journal ID', d.xeroId]] : []),
     ['Tax', 'All lines BAS Excluded'],
   ];
