@@ -19,6 +19,7 @@ let _modal  = null;   // currently open modal element
 let _activeTabs    = {}; // incomeId → active tab name
 let _collapsedCards = {}; // cardId → true if collapsed
 let _carried = null;      // Carried Over Income: { el, rows, invoices, season, farm, write }
+let _plan = null;          // Crop plan forecast by crop type: { byType: Map, unbudgeted: [] }
 let _live = null;         // Livestock cards: { wrap, rows, invoices, items, moves, season, write }
 
 export function unmountManagementReport() {
@@ -43,6 +44,7 @@ export async function mountManagementReport(container) {
     _subs.push(subscribeTable('harvest_records',  farm.id, () => _render(container)));
     _subs.push(subscribeTable('stock_movements',  farm.id, () => _render(container)));
     _subs.push(subscribeTable('management_comments', farm.id, () => _reloadLiveComments()));
+    _subs.push(subscribeTable('crop_plan_entries', farm.id, () => _render(container)));
   }
 }
 
@@ -96,6 +98,11 @@ async function _render(container) {
   const otherRows     = incomeWithTypes.filter(r => r.section === 'other');
   const carryoverRows = incomeWithTypes.filter(r => r.section === 'carryover');
 
+  // ── Crop plan forecast (plan where not planted, actual where planted, less area taken out) ──
+  _plan = await _loadPlanForecast(farm, season);
+  const allMgmtTypes = new Set(cropTypeRows.map(ct => _norm(ct.crop_type)));
+  _plan.unbudgeted = [..._plan.byType.values()].filter(t => !allMgmtTypes.has(_norm(t.name)) && t.forecastHa > 0);
+
   // ── KPI summary (top strip) ─────────────────────────────────────────────────
   const farmingBudget = farmingRows.reduce((sum, r) => {
     if (_isLivestockRow(r)) return sum + _liveBudget(r).dollars;
@@ -116,6 +123,7 @@ async function _render(container) {
   }, 0);
 
   const totalBudget = farmingBudget + otherBudget;
+  const farmingForecast = farmingRows.reduce((sum, r) => sum + (_isLivestockRow(r) ? _liveBudget(r).dollars : _rowForecast(r).income), 0);
 
   const write = canWrite();
   const now   = new Date();
@@ -149,6 +157,7 @@ async function _render(container) {
     <!-- KPI strip -->
     <div class="mgmt-kpi-strip">
       ${_kpiTile('Farming Income (budget)', fC(farmingBudget), 'white')}
+      ${_plan?.byType.size ? _kpiTile('Farming Income (forecast)', fC(farmingForecast), farmingForecast >= farmingBudget ? '#86efac' : '#fca5a5') : ''}
       ${_kpiTile('Other Income (budget)',   fC(otherBudget),   '#93c5fd')}
       ${_kpiTile('Total Revenue (budget)',  fC(totalBudget),   '#86efac')}
       ${_kpiTile('Carried over income (below line)', fC(carryoverBudget), '#fcd34d')}
@@ -163,6 +172,7 @@ async function _render(container) {
           <span class="mgmt-section-label">Farming Income</span>
           ${write ? `<span style="display:flex;gap:8px"><button class="mgmt-add-btn mgmt-add-btn--ghost" id="mgmt-load-budget">⤓ Load from budget upload</button><button class="mgmt-add-btn" data-section="farming">+ Add Commodity</button></span>` : ''}
         </div>
+        ${_plan?.unbudgeted.length ? `<div class="mgmt-plan-warn">In the crop plan but not in the budget: ${_plan.unbudgeted.map(t => `<b>${esc(t.name)}</b> ${fN(t.forecastHa)} ha`).join(' · ')}. Add a crop type with the same name to a commodity below to include it in the forecast.</div>` : ''}
         ${farmingRows.length
           ? _renderFarmingGroups(farmingRows, invoices, harvestRows, season, farm)
           : _emptyState('No farming income added yet.', write, 'farming')}
@@ -585,8 +595,9 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
     const matched = _matchInvoices(invoices, row.name, season);
     const actualIncome = matched.reduce((s, inv) =>
       s + (parseFloat(inv.gross_amount) || 0) + (parseFloat(inv.total_quality_adj) || 0), 0);
-    return { row, totalBudgetProd, totalArea, budgetIncome, actualIncome, matched };
+    return { row, totalBudgetProd, totalArea, budgetIncome, actualIncome, matched, fc: _rowForecast(row) };
   });
+  const totalForecast = memberData.reduce((s, d) => s + d.fc.income, 0);
 
   const totalBudget  = memberData.reduce((s, d) => s + d.budgetIncome, 0);
   const totalActual  = memberData.reduce((s, d) => s + d.actualIncome, 0);
@@ -601,6 +612,7 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
       <td class="num">${fN(d.totalBudgetProd, 0)} ${d.row.unit}</td>
       <td class="num">${d.row.budget_price ? fC(d.row.budget_price, 2) + '/' + d.row.unit : '—'}</td>
       <td class="num" style="color:var(--mgmt-green)">${fC(d.budgetIncome)}</td>
+      <td class="num">${fC(d.fc.income)}</td>
       <td class="num">${fC(d.actualIncome)}</td>
       <td class="num">${d.budgetIncome ? _varSpan(d.actualIncome - d.budgetIncome) : '—'}</td>
       ${write ? `<td class="num actions">
@@ -616,6 +628,7 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
         <th class="num">Production</th>
         <th class="num">$/unit</th>
         <th class="num">Budget</th>
+        <th class="num">Forecast</th>
         <th class="num">Actual</th>
         <th class="num">Variance</th>
         ${write ? '<th></th>' : ''}
@@ -625,6 +638,7 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
         <tr class="mgmt-table-total">
           <td colspan="3">Gross income</td>
           <td class="num" style="color:var(--mgmt-green)">${fC(totalBudget)}</td>
+          <td class="num">${fC(totalForecast)}</td>
           <td class="num">${fC(totalActual)}</td>
           <td class="num">${_varSpan(totalVariance)}</td>
           ${write ? '<td></td>' : ''}
@@ -824,6 +838,8 @@ function _farmingCard(row, invoices, harvestRows, season) {
 
   const incomeVariance = budgetIncome ? actualIncome - budgetIncome : null;
   const prodVariance   = totalBudgetProd && hasHarvest ? totalHarvestedQty - totalBudgetProd : null;
+  const F = _rowForecast(row);
+  const hasPlan = F.area > 0 || F.anyPlan;
 
   const headerSub = [
     totalArea ? `${fN(totalArea, 0)} ha total` : '',
@@ -835,21 +851,30 @@ function _farmingCard(row, invoices, harvestRows, season) {
   const econTab = `
     <table class="mgmt-table">
       <thead><tr>
-        <th>Metric</th><th class="num">Budget</th><th class="num">Harvested</th><th class="num">Invoiced</th><th class="num">Variance</th>
+        <th>Metric</th><th class="num">Budget</th>${hasPlan ? '<th class="num">Forecast</th>' : ''}<th class="num">Harvested</th><th class="num">Invoiced</th><th class="num">${hasPlan ? 'Forecast vs budget' : 'Variance'}</th>
       </tr></thead>
       <tbody>
-        <tr class="mgmt-table-group"><td colspan="5">Production</td></tr>
+        <tr class="mgmt-table-group"><td colspan="${hasPlan ? 6 : 5}">Production</td></tr>
+        ${hasPlan ? `<tr>
+          <td class="mgmt-table-label">Area (ha)</td>
+          <td class="num">${totalArea ? fN(totalArea, 0) : '—'}</td>
+          <td class="num" style="font-weight:600">${fN(F.area, 0)}</td>
+          <td class="num">—</td><td class="num">—</td>
+          <td class="num">${totalArea ? `<span style="color:${F.area - totalArea >= 0 ? 'var(--mgmt-green)' : 'var(--mgmt-red)'};font-weight:600">${F.area - totalArea >= 0 ? '+' : ''}${fN(F.area - totalArea, 0)} ha</span>` : '—'}</td>
+        </tr>` : ''}
         <tr>
           <td class="mgmt-table-label">Total production (${row.unit})</td>
           <td class="num">${totalBudgetProd ? fN(totalBudgetProd, 1) : '—'}</td>
+          ${hasPlan ? `<td class="num" style="font-weight:600">${fN(F.prod, 1)}</td>` : ''}
           <td class="num" style="${hasHarvest ? 'font-weight:600' : 'color:var(--hint)'}">${hasHarvest ? fN(totalHarvestedQty, 1)+' '+harvestUnit : '—'}</td>
           <td class="num" style="color:var(--hint)">${invoicedQty ? fN(invoicedQty, 1)+' '+row.unit : '—'}</td>
-          <td class="num">${prodVariance != null ? _varSpan(prodVariance) : '—'}</td>
+          <td class="num">${hasPlan ? (totalBudgetProd ? `<span style="color:${F.prod - totalBudgetProd >= 0 ? 'var(--mgmt-green)' : 'var(--mgmt-red)'};font-weight:600">${F.prod - totalBudgetProd >= 0 ? '+' : ''}${fN(F.prod - totalBudgetProd, 0)} ${row.unit}</span>` : '—') : (prodVariance != null ? _varSpan(prodVariance) : '—')}</td>
         </tr>
-        <tr class="mgmt-table-group"><td colspan="5">Revenue</td></tr>
+        <tr class="mgmt-table-group"><td colspan="${hasPlan ? 6 : 5}">Revenue</td></tr>
         <tr>
           <td class="mgmt-table-label">Price (/${row.unit})</td>
           <td class="num">${fC(row.budget_price, 2)}</td>
+          ${hasPlan ? `<td class="num">${fC(row.budget_price, 2)}</td>` : ''}
           <td class="num">—</td>
           <td class="num" style="color:var(--hint)">${avgRealisedPrice ? fC(avgRealisedPrice, 2)+' avg realised' : '—'}</td>
           <td class="num">—</td>
@@ -857,12 +882,14 @@ function _farmingCard(row, invoices, harvestRows, season) {
         <tr class="mgmt-table-total">
           <td>Gross income</td>
           <td class="num">${fC(budgetIncome)}</td>
+          ${hasPlan ? `<td class="num">${fC(F.income)}</td>` : ''}
           <td class="num">—</td>
           <td class="num">${fC(actualIncome)}</td>
-          <td class="num">${incomeVariance != null ? _varSpan(incomeVariance) : '—'}</td>
+          <td class="num">${hasPlan ? (budgetIncome ? _varSpan(F.income - budgetIncome) : '—') : (incomeVariance != null ? _varSpan(incomeVariance) : '—')}</td>
         </tr>
       </tbody>
-    </table>`;
+    </table>
+    ${hasPlan ? `<div class="mgmt-live-note">Forecast = planted area where planted (actual crop), otherwise the crop plan, less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price is budget.</div>` : ''}`;
 
   // ── Sales Pipeline tab ─────────────────────────────────────────────────────
   const pipelineTab = _buildPipelineTab(row, matched, totalBudgetProd, budgetIncome);
@@ -875,12 +902,16 @@ function _farmingCard(row, invoices, harvestRows, season) {
         <th class="num">Area (ha)</th>
         <th class="num">Yield (${row.unit}/ha)</th>
         <th class="num">Budget (${row.unit})</th>
+        <th class="num">Forecast ha</th>
+        <th class="num">Δ ha</th>
+        <th class="num">Forecast (${row.unit})</th>
         <th class="num">Harvested (${harvestUnit})</th>
         <th class="num">Income ($)</th>
         ${write ? '<th></th>' : ''}
       </tr></thead>
       <tbody>
         ${row.cropTypes.length ? row.cropTypes.map(ct => {
+          const cf = _ctForecast(ct);
           const prod = ct.budget_production || (ct.area_ha && ct.budget_yield ? ct.area_ha * ct.budget_yield : null);
           const inc  = prod && row.budget_price ? prod * row.budget_price : null;
           const hr   = harvestForComm.find(h => h.crop_type.trim().toLowerCase() === ct.crop_type.trim().toLowerCase());
@@ -890,6 +921,9 @@ function _farmingCard(row, invoices, harvestRows, season) {
             <td class="num">${fN(ct.area_ha, 1)}</td>
             <td class="num">${fN(ct.budget_yield, 2)}</td>
             <td class="num">${fN(prod, 1)}</td>
+            <td class="num" style="font-weight:600">${cf.area ? fN(cf.area, 0) : '—'}${cf.paddocks ? `<div style="font-size:10px;color:var(--hint);font-weight:400">${cf.paddocks} paddock${cf.paddocks === 1 ? '' : 's'}${cf.planted ? ` · ${fN(cf.planted, 0)} planted` : ''}</div>` : ''}</td>
+            <td class="num">${ct.area_ha ? `<span style="color:${cf.area - ct.area_ha >= 0 ? 'var(--mgmt-green)' : 'var(--mgmt-red)'}">${cf.area - ct.area_ha >= 0 ? '+' : ''}${fN(cf.area - ct.area_ha, 0)}</span>` : '—'}</td>
+            <td class="num">${cf.prod ? fN(cf.prod, 1) : '—'}</td>
             <td class="num" style="${harvestedQty != null ? 'font-weight:600' : 'color:var(--hint)'}">${harvestedQty != null ? fN(harvestedQty, 1) : '—'}</td>
             <td class="num" style="color:var(--mgmt-green)">${fC(inc)}</td>
             ${write ? `<td class="num actions">
@@ -897,13 +931,16 @@ function _farmingCard(row, invoices, harvestRows, season) {
               <button class="mgmt-row-btn mgmt-row-btn--red" data-delete-ct="${ct.id}">&times;</button>
             </td>` : ''}
           </tr>`;
-        }).join('') : `<tr><td colspan="${write ? 7 : 6}" style="color:var(--hint);padding:16px;text-align:center">No crop types added — click below to add.</td></tr>`}
+        }).join('') : `<tr><td colspan="${write ? 10 : 9}" style="color:var(--hint);padding:16px;text-align:center">No crop types added — click below to add.</td></tr>`}
         ${row.cropTypes.length ? `
         <tr class="mgmt-table-total">
           <td>Total</td>
           <td class="num">${fN(totalArea, 1)}</td>
           <td class="num">—</td>
           <td class="num">${fN(totalBudgetProd, 1)}</td>
+          <td class="num">${fN(F.area, 0)}</td>
+          <td class="num">${totalArea ? `${F.area - totalArea >= 0 ? '+' : ''}${fN(F.area - totalArea, 0)}` : '—'}</td>
+          <td class="num">${fN(F.prod, 1)}</td>
           <td class="num" style="${hasHarvest ? 'font-weight:600' : ''}">${hasHarvest ? fN(totalHarvestedQty, 1) : '—'}</td>
           <td class="num" style="color:var(--mgmt-green)">${fC(budgetIncome)}</td>
           ${write ? '<td></td>' : ''}
@@ -925,6 +962,7 @@ function _farmingCard(row, invoices, harvestRows, season) {
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <span class="mgmt-badge mgmt-badge-budget">${fC(budgetIncome)} budgeted</span>
+          ${hasPlan ? `<span class="mgmt-badge" style="background:#f5f3ff;color:#5b21b6;border:1px solid #ddd6fe">${fC(F.income)} forecast</span>` : ''}
           ${hasHarvest ? `<span class="mgmt-badge" style="background:#f0fdf4;color:#166534;border:1px solid #bbf7d0">${fN(totalHarvestedQty,1)} ${harvestUnit} harvested</span>` : ''}
           ${actualIncome > 0 ? `<span class="mgmt-badge mgmt-badge-actual">${fC(actualIncome)} received</span>` : ''}
           <span class="mgmt-ytd-chip" data-ytd-income="${row.id}">YTD</span>
@@ -2252,6 +2290,68 @@ function _renderLivestock(toMonth) {
 }
 
 
+
+// ── Crop plan forecast ────────────────────────────────────────────────────────
+// Per crop type (crop plan "commodity" = crop type name, e.g. "Cotton Dryland"):
+//   planted lines count at planted ha under the crop actually planted (closed planting sessions),
+//   unplanted lines at plan ha, less area taken out; active permanent stands at their ha.
+// Yield: latest Monthly Report reforecast for the crop where set, else budget yield.
+async function _loadPlanForecast(farm, season) {
+  const out = { byType: new Map(), unbudgeted: [], reforecast: {} };
+  const seasonOf = l => (l || '').match(/\d{4}-\d{2,4}/)?.[0] || '';
+  const [entries, stands, sessions, reports] = await Promise.all([
+    dbSelect('crop_plan_entries', `farm_id=eq.${farm.id}&select=*`).catch(() => []),
+    dbSelect('crop_stands', `farm_id=eq.${farm.id}&select=*`).catch(() => []),
+    dbSelect('planting_sessions', `farm_id=eq.${farm.id}&status=eq.closed&select=id,season_label,field_name,sub_block,commodity,crop_plan_entry_id`).catch(() => []),
+    dbSelect('monthly_reports', `farm_id=eq.${farm.id}&season=eq.${season}&select=report_month,content&order=report_month.desc&limit=1`).catch(() => []),
+  ]);
+  out.reforecast = reports[0]?.content?.cropping?.reforecasts || {};
+  const ses = sessions.filter(s => seasonOf(s.season_label) === season);
+  let rows = [];
+  for (let i = 0; i < ses.length; i += 60) {
+    const ids = ses.slice(i, i + 60).map(s => s.id).join(',');
+    rows.push(...await dbSelect('planting_rows', `session_id=in.(${ids})&select=session_id,hectares`).catch(() => []));
+  }
+  const haBy = {}; rows.forEach(r => { haBy[r.session_id] = (haBy[r.session_id] || 0) + (_num(r.hectares)); });
+  const phase = l => /^winter/i.test(l || '') ? 'Winter' : 'Summer';
+  const add = (name, f) => {
+    if (!name || /^fallow/i.test(name)) return;
+    const k = _norm(name);
+    const t = out.byType.get(k) || { name, forecastHa: 0, plannedHa: 0, plantedHa: 0, paddocks: 0, anyPlan: false };
+    t.forecastHa += f.ha; t.plannedHa += f.plan || 0; t.plantedHa += f.planted || 0; t.paddocks += 1; t.anyPlan = true;
+    out.byType.set(k, t);
+  };
+  entries.filter(e => seasonOf(e.season_label) === season).forEach(e => {
+    const mine = ses.filter(s => s.crop_plan_entry_id ? s.crop_plan_entry_id === e.id
+      : (s.field_name === e.paddock_name && (s.sub_block || '') === (e.sub_block || '') && phase(s.season_label) === phase(e.season_label)));
+    const planted = mine.length ? mine.reduce((t, s) => t + (haBy[s.id] || 0), 0) : _num(e.planted_ha);
+    const outHa = _num(e.area_loss_ha);
+    if (planted > 0) {
+      const crop = mine.length ? (mine[0].commodity || e.commodity) : (e.actual_commodity || e.commodity);
+      add(crop, { ha: Math.max(0, planted - outHa), planted });
+    } else {
+      add(e.commodity, { ha: Math.max(0, _num(e.planned_ha) - outHa), plan: _num(e.planned_ha) });
+    }
+  });
+  const y = parseInt(season.slice(0, 4)), sEnd = `${y + 1}-06-30`, sStart = `${y}-07-01`;
+  stands.filter(st => st.established_on <= sEnd && (!st.ended_on || st.ended_on >= sStart))
+    .forEach(st => add(st.commodity, { ha: _num(st.ha), planted: _num(st.ha) }));
+  return out;
+}
+function _ctForecast(ct) {
+  const t = _plan?.byType.get(_norm(ct.crop_type));
+  const rf = _plan?.reforecast?.[_norm(ct.crop_type)];
+  const hasRf = rf != null && rf !== '';
+  const yld = hasRf ? _num(rf) : _num(ct.budget_yield);
+  const area = t ? t.forecastHa : 0;
+  return { area, prod: area * yld, yld, reforecast: hasRf, paddocks: t?.paddocks || 0, planted: t?.plantedHa || 0, anyPlan: !!t };
+}
+function _rowForecast(row) {
+  const parts = (row.cropTypes || []).filter(ct => !ct.expected_month).map(_ctForecast);
+  const area = parts.reduce((s, p) => s + p.area, 0), prod = parts.reduce((s, p) => s + p.prod, 0);
+  return { area, prod, income: prod * _num(row.budget_price), reforecast: parts.some(p => p.reforecast), anyPlan: parts.some(p => p.anyPlan) };
+}
+
 // ── Comments beside the livestock card (management_comments, row_key 'income:<id>') ──
 function _monthKey(season, m) {
   const y = parseInt(String(season).slice(0, 4));
@@ -2756,6 +2856,7 @@ function _css() {
       .mgmt-live-comments { border-left: none; border-top: 1px solid var(--border); max-height: none; }
     }
     .mgmt-add-btn--ghost { background: transparent !important; color: var(--mgmt-blue, #1a5fb4) !important; border: 1px solid var(--border) !important; }
+    .mgmt-plan-warn { margin: 0 0 10px; padding: 8px 12px; border: 1px solid #fcd34d; background: #fffbeb; color: #92400e; border-radius: 8px; font-size: 12px; }
     .mgmt-live-cardnote { margin-top: 4px; font-size: 12px; color: var(--ink-mid, #44546a); font-style: italic; max-width: 640px; }
     .mgmt-live-linenote { margin-top: 2px; font-size: 11px; color: var(--ink-mid, #44546a); font-weight: 400; font-style: italic; }
     .mgmt-live-note { padding: 8px 18px 12px; font-size: 11px; color: var(--hint); }
