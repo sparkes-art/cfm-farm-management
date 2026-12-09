@@ -30,10 +30,6 @@ let _selected = new Set();   // 'e:<entryId>' | 'p:<paddockName>' | 's:<standId>
 let _open = new Set();       // entry ids with the taken-out comment expanded
 let _extra = { key: null, stands: [], sessions: [], rows: [], standsMissing: false };
 
-const PALETTE = ['#2563eb', '#b45309', '#15803d', '#7c3aed', '#0f766e', '#be185d', '#4d7c0f', '#c2410c', '#0e7490', '#9333ea'];
-// Matches the agreed mockup; names are matched on their start, so "Cotton Irrigated" is cotton blue.
-const FIXED_COLOR = [['cotton', '#2563eb'], ['sorghum', '#b45309'], ['mung', '#15803d'], ['peanut', '#7c3aed'], ['fallow', '#8a94a6'],
-  ['rhodes', '#0f766e'], ['lucerne', '#4d7c0f'], ['mango', '#c2410c'], ['wheat', '#a16207'], ['chickpea', '#be185d']];
 const KINDS = ['Perennial pasture', 'Perennial hay', 'Tree crop'];
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -46,13 +42,26 @@ const today = () => { const d = new Date(); return new Date(d.getTime() - d.getT
 export const seasonOf = l => (l || '').match(/\d{4}-\d{2,4}/)?.[0] || '';
 export const phaseOf  = e => (e.season_type === 'Winter' || /^winter/i.test(e.season_label || '')) ? 'Winter' : 'Summer';
 
+// One distinct colour per crop on this farm: every crop name in the plan (all seasons) and the
+// stands is sorted and given the next colour, so no two crops share or nearly share a colour and
+// a crop keeps its colour when switching Summer/Winter. Fallow is always grey; no reds (red = a problem).
+const DISTINCT = ['#2563eb', '#ea7a1a', '#16a34a', '#9333ea', '#0d9488', '#db2777', '#a16207', '#0891b2', '#65a30d', '#7c4a2d', '#4f46e5', '#64748b'];
+let _colorMap = new Map();
+function buildColorMap() {
+  const names = new Set();
+  (_ctx?.entries || []).forEach(e => { if (e.commodity) names.add(e.commodity); if (e.actual_commodity) names.add(e.actual_commodity); });
+  (_extra?.stands || []).forEach(st => { if (st.commodity) names.add(st.commodity); });
+  (_extra?.sessions || []).forEach(se => { if (se.commodity) names.add(se.commodity); });
+  const list = [...names].filter(n => !/^fallow/i.test(n)).sort((a, b) => a.localeCompare(b));
+  _colorMap = new Map(list.map((n, i) => [n.toLowerCase(), DISTINCT[i % DISTINCT.length]]));
+}
 function cropColor(c) {
   if (!c) return 'transparent';
   const lc = c.toLowerCase();
-  const fixed = FIXED_COLOR.find(([k]) => lc.startsWith(k));
-  if (fixed) return fixed[1];
+  if (lc.startsWith('fallow')) return '#9aa3b2';
+  if (_colorMap.has(lc)) return _colorMap.get(lc);
   let h = 0; for (const ch of c) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return PALETTE[h % PALETTE.length];
+  return DISTINCT[h % DISTINCT.length];
 }
 
 function seasonRange(season) {
@@ -204,6 +213,7 @@ function draw() {
   const SP = { 'Planted': ['#dbeafe', '#1e40af'], 'To plant': ['#fef3c7', '#92400e'], 'No plan': ['#fde2e1', '#9b1c1c'], 'Fallow': ['#eef0f4', '#4b5565'], 'Abandoned': ['#fde2e1', '#9b1c1c'],
                'Productive': ['#dcfce7', '#166534'], 'Establishing': ['#dbeafe', '#1e40af'], 'Due for renewal': ['#fde2e1', '#9b1c1c'], 'Taken out': ['#eef0f4', '#4b5565'], 'Renewed': ['#eef0f4', '#4b5565'] };
   const sp = st => { const [bg, fg] = SP[st] || SP.Fallow; return `<span class="cp3-pill" style="background:${bg};color:${fg}">${esc(st)}</span>`; };
+  buildColorMap();
   const dot = (c, round) => c ? `<span class="cp3-dot" style="background:${cropColor(c)};${round ? 'border-radius:50%' : ''}"></span>` : '';
   const cb = id => write ? `<td class="cp3-cb"><input type="checkbox" class="cp3-sel" data-id="${esc(id)}" ${_selected.has(id) ? 'checked' : ''} aria-label="Select"></td>` : '';
   const th = (t, w, right, cls = '') => `<th scope="col" class="${cls}" style="width:${w}%;${right ? 'text-align:right' : ''}">${t}</th>`;
@@ -311,10 +321,10 @@ function draw() {
           <thead><tr>${th('Crop', 18)}${th('Paddocks', 9, 1)}${th('Plan ha', 11, 1)}${th('Planted ha', 11, 1)}${th('Taken out', 11, 1)}${th('Effective ha', 12, 1)}${th('To plant', 11, 1)}${th('Planted of plan', 17)}</tr></thead>
           <tbody>${aTot.length ? aTot.map(t => { const fal = t.crop === 'Fallow'; const pct = t.plan ? Math.round(t.planted / t.plan * 100) : 0; return `<tr>
             <th scope="row">${dot(t.crop)}${esc(t.crop)}</th><td class="r">${t.n}</td><td class="r">${fHa(t.plan)}</td><td class="r">${fal ? '—' : fHa(t.planted)}</td>
-            <td class="r" style="color:#b42318">${t.out ? fHa(t.out) : '—'}</td><td class="r b">${fal ? '—' : fHa(t.eff)}</td><td class="r cp3-mute">${fal ? '—' : fHa(Math.max(0, t.plan - t.planted))}</td>
+            <td class="r${t.out ? '' : ' cp3-mute'}" style="${t.out ? 'color:#b42318' : ''}">${t.out ? fHa(t.out) : '—'}</td><td class="r b">${fal ? '—' : fHa(t.eff)}</td><td class="r cp3-mute">${fal ? '—' : fHa(Math.max(0, t.plan - t.planted))}</td>
             <td>${fal ? '—' : `<span style="display:inline-flex;align-items:center;gap:8px"><span style="width:100px;height:6px;border-radius:3px;background:#e6eaf0;overflow:hidden;display:inline-block"><span style="display:block;height:100%;width:${Math.min(100, pct)}%;background:${cropColor(t.crop)}"></span></span><span class="cp3-mute" style="font-size:12px">${pct}%</span></span>`}</td></tr>`; }).join('')
             : `<tr><td colspan="8" class="cp3-mute">No annual crops planned for ${_phase.toLowerCase()} ${esc(D.season)} yet.</td></tr>`}</tbody>
-          ${aTot.length ? `<tfoot><tr><th scope="row">Total</th><td class="r">${S.n}</td><td class="r">${fHa(S.plan)}</td><td class="r">${fHa(S.planted)}</td><td class="r" style="color:#b42318">${fHa(S.out)}</td><td class="r">${fHa(S.eff)}</td><td class="r">${fHa(Math.max(0, S.crop - S.planted))}</td><td>${S.crop ? Math.round(S.planted / S.crop * 100) : 0}% of cropped plan</td></tr></tfoot>` : ''}
+          ${aTot.length ? `<tfoot><tr><th scope="row">Total</th><td class="r">${S.n}</td><td class="r">${fHa(S.plan)}</td><td class="r">${fHa(S.planted)}</td><td class="r${S.out ? '' : ' cp3-mute'}" style="${S.out ? 'color:#b42318' : ''}">${S.out ? fHa(S.out) : '—'}</td><td class="r">${fHa(S.eff)}</td><td class="r">${fHa(Math.max(0, S.crop - S.planted))}</td><td>${S.crop ? Math.round(S.planted / S.crop * 100) : 0}% of cropped plan</td></tr></tfoot>` : ''}
         </table></div>
       </div>
       <div style="flex:2 1 380px;min-width:0;display:flex;flex-direction:column;gap:6px">
