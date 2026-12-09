@@ -19,6 +19,7 @@ let _modal  = null;   // currently open modal element
 let _activeTabs    = {}; // incomeId → active tab name
 let _collapsedCards = {}; // cardId → true if collapsed
 let _carried = null;      // Carried Over Income: { el, rows, invoices, season, farm, write }
+let _live = null;         // Livestock cards: { wrap, rows, invoices, items, moves, season, write }
 
 export function unmountManagementReport() {
   _subs.forEach(s => { try { s.unsubscribe(); } catch(e) {} });
@@ -40,6 +41,7 @@ export async function mountManagementReport(container) {
     _subs.push(subscribeTable('mgmt_crop_types',  farm.id, () => _render(container)));
     _subs.push(subscribeTable('invoices',         farm.id, () => _render(container)));
     _subs.push(subscribeTable('harvest_records',  farm.id, () => _render(container)));
+    _subs.push(subscribeTable('stock_movements',  farm.id, () => _render(container)));
   }
 }
 
@@ -75,11 +77,23 @@ async function _render(container) {
   }));
 
   const farmingRows   = incomeWithTypes.filter(r => r.section === 'farming');
+
+  // Livestock ledger (herd numbers + sales by mob) — only when a livestock line exists
+  let liveItems = [], liveMoves = [];
+  if (farmingRows.some(_isLivestockRow)) {
+    liveItems = await dbSelect('stock_items', `farm_id=eq.${farm.id}&category=eq.livestock&select=id,name,subgroup,attributes&order=name`).catch(() => []);
+    if (liveItems.length) {
+      liveMoves = await dbSelect('stock_movements',
+        `farm_id=eq.${farm.id}&item_id=in.(${liveItems.map(i => i.id).join(',')})&select=id,item_id,movement_type,signed_qty,qty,occurred_on,reason_code,source_ref,attributes`
+      ).catch(() => []);
+    }
+  }
   const otherRows     = incomeWithTypes.filter(r => r.section === 'other');
   const carryoverRows = incomeWithTypes.filter(r => r.section === 'carryover');
 
   // ── KPI summary (top strip) ─────────────────────────────────────────────────
   const farmingBudget = farmingRows.reduce((sum, r) => {
+    if (_isLivestockRow(r)) return sum + _liveBudget(r).dollars;
     const price = r.budget_price || 0;
     const prod  = r.cropTypes.reduce((s, ct) => {
       const p = ct.budget_production || (ct.area_ha && ct.budget_yield ? ct.area_ha * ct.budget_yield : 0);
@@ -178,6 +192,8 @@ async function _render(container) {
   // ── Wire events ─────────────────────────────────────────────────────────────
   _carried = { el: wrap.querySelector('#mgmt-carried'), rows: carryoverRows, invoices, season, farm, write };
   _renderCarried(_ytdMonthNow(wrap));
+  _live = { wrap, rows: farmingRows.filter(_isLivestockRow), invoices, items: liveItems, moves: liveMoves, season, farm, write };
+  _renderLivestock(_ytdMonthNow(wrap));
   wrap.querySelector('[data-carried-add]')?.addEventListener('click', () => _openCarriedLineModal(null));
 
   wrap.querySelectorAll('.mgmt-add-btn[data-section]').forEach(btn => {
@@ -203,7 +219,9 @@ async function _render(container) {
   wrap.querySelectorAll('[data-add-crop-type]').forEach(btn => {
     const id = btn.dataset.addCropType;
     const row = incomeRows.find(r => r.id === id);
-    if (row) btn.addEventListener('click', () => _openCropTypeModal(null, row, farm, season, container));
+    if (row) btn.addEventListener('click', () => _isLivestockRow(row)
+      ? _openLiveClassModal(null, row, farm, season, liveItems)
+      : _openCropTypeModal(null, row, farm, season, container));
   });
 
   wrap.querySelectorAll('[data-edit-ct]').forEach(btn => {
@@ -211,7 +229,9 @@ async function _render(container) {
     const incId = btn.dataset.incomeId;
     const ct  = cropTypeRows.find(c => c.id === ctId);
     const row = incomeRows.find(r => r.id === incId);
-    if (ct && row) btn.addEventListener('click', () => _openCropTypeModal(ct, row, farm, season, container));
+    if (ct && row) btn.addEventListener('click', () => _isLivestockRow(row)
+      ? _openLiveClassModal(ct, row, farm, season, liveItems)
+      : _openCropTypeModal(ct, row, farm, season, container));
   });
 
   wrap.querySelectorAll('[data-delete-ct]').forEach(btn => {
@@ -399,7 +419,7 @@ async function _render(container) {
     });
   }
 
-  if (ytdSel) ytdSel.addEventListener('change', () => { _refreshYtd(); _renderCarried(_getYtdMonth()); });
+  if (ytdSel) ytdSel.addEventListener('change', () => { _refreshYtd(); _renderCarried(_getYtdMonth()); _renderLivestock(_getYtdMonth()); });
   // Run once on mount to set initial chip states
   setTimeout(_refreshYtd, 0);
 }
@@ -770,6 +790,7 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
 
 // ── Farming income card ───────────────────────────────────────────────────────
 function _farmingCard(row, invoices, harvestRows, season) {
+  if (_isLivestockRow(row)) return _livestockCard(row, invoices, season);
   const write    = canWrite();
   const activeTab = _activeTabs[row.id] || 'economics';
 
@@ -1927,6 +1948,349 @@ function _openCropTypeModal(ct, row, farm, season, container) {
   };
 }
 
+
+// ── Livestock (sales received vs head × kg × $/kg budget, herd numbers) ──────
+// A livestock line's budget classes live in mgmt_crop_types:
+//   crop_type = class (matched to a stocktake mob by name), budget_units = head,
+//   budget_yield = avg kg/hd, price_override = $/kg, expected_month = sale month.
+const _SEASON_MONTHS = [7,8,9,10,11,12,1,2,3,4,5,6];
+const _num = v => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
+
+function _isLivestockRow(row) {
+  if (!row || row.section !== 'farming') return false;
+  return !!getCommodityByName(row.name || '')?.is_livestock || _normUnit(row.unit) === 'hd';
+}
+
+function _liveBudget(row, toMonth = null) {
+  const toIdx = toMonth ? _SEASON_MONTHS.indexOf(toMonth) : 11;
+  let head = 0, kg = 0, dollars = 0;
+  (row.cropTypes || []).forEach(ct => {
+    const h = _num(ct.budget_units), w = _num(ct.budget_yield), p = _num(ct.price_override);
+    // Share of this class that falls due by toMonth: all of it if its month has passed,
+    // or an even share of the months elapsed when no month is set.
+    let share = 1;
+    if (toMonth) share = ct.expected_month ? (_SEASON_MONTHS.indexOf(ct.expected_month) <= toIdx ? 1 : 0) : (toIdx + 1) / 12;
+    head += h * share; kg += h * w * share; dollars += h * w * p * share;
+  });
+  return { head, kg, dollars };
+}
+
+function _livestockCard(row, invoices, season) {
+  const write = canWrite();
+  const activeTab = _activeTabs[row.id] || 'economics';
+  const matched = _matchInvoices(invoices, row.name, season);
+  const actualIncome = matched.reduce((s, inv) => s + _num(inv.gross_amount) + _num(inv.total_quality_adj), 0);
+  const bud = _liveBudget(row);
+  const headerSub = [
+    bud.head ? `${fN(bud.head)} hd budgeted` : '',
+    bud.head && bud.kg ? `${fN(bud.kg / bud.head)} kg avg` : '',
+    bud.kg ? `${fC(bud.dollars / bud.kg, 2)}/kg` : '',
+  ].filter(Boolean).join(' · ');
+  const cardCollapsed = !!_collapsedCards[`card-${row.id}`];
+  const tab = (k, label) => `<div class="mgmt-tab ${activeTab===k?'active':''}" data-tab="${k}" data-income="${row.id}">${label}</div>`;
+  const panel = (k) => `<div class="mgmt-tab-panel" data-tab="${k}" data-live-panel="${k}" ${activeTab!==k?'hidden':''}></div>`;
+  return `
+    <div class="mgmt-card ${cardCollapsed ? 'mgmt-card--collapsed' : ''}" id="card-${row.id}" data-live-card="${row.id}">
+      <div class="mgmt-card-header">
+        <div>
+          <div class="mgmt-card-title">${esc(row.name)}</div>
+          ${headerSub ? `<div class="mgmt-card-sub">${headerSub}</div>` : ''}
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="mgmt-badge mgmt-badge-budget">${fC(bud.dollars)} budgeted</span>
+          ${actualIncome > 0 ? `<span class="mgmt-badge mgmt-badge-actual">${fC(actualIncome)} received</span>` : ''}
+          <span class="mgmt-ytd-chip" data-ytd-income="${row.id}">YTD</span>
+          ${write ? `
+            <button class="mgmt-icon-btn" data-edit-income="${row.id}" title="Edit commodity">Edit</button>
+            <button class="mgmt-icon-btn mgmt-icon-btn--red" data-delete-income="${row.id}" title="Delete">&times;</button>` : ''}
+          <button class="mgmt-collapse-btn" data-collapse="card-${row.id}" title="${cardCollapsed ? 'Expand' : 'Collapse'}">${cardCollapsed ? '▼' : '▲'}</button>
+        </div>
+      </div>
+      <div class="mgmt-card-collapsible" ${cardCollapsed ? 'hidden' : ''}>
+        <div class="mgmt-tabs">${tab('economics','Economics')}${tab('classes','Sales by class')}${tab('herd','Herd')}${tab('ytd','YTD Budget vs Actual')}</div>
+        ${panel('economics')}${panel('classes')}${panel('herd')}
+        <div class="mgmt-tab-panel mgmt-ytd-panel" data-tab="ytd" data-ytd-income="${row.id}" data-budget="${bud.dollars}" data-schedule="${esc(JSON.stringify(row.payment_schedule||null))}" data-actual="${actualIncome}" ${activeTab!=='ytd' ? 'hidden' : ''}>
+          <div class="mgmt-ytd-loading">Loading YTD…</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+// Sales by mob (from allocated stocktake movements) + sale lines not yet allocated
+function _liveActuals(L, row, toMonth) {
+  const [start, end] = _seasonWindow(L.season, toMonth);
+  const invById = Object.fromEntries(L.invoices.map(i => [i.id, i]));
+  const itemName = id => L.items.find(i => i.id === id)?.name || '?';
+  const line = (ref) => {
+    if (!ref || !ref.includes(':')) return null;
+    const [iid, idx] = ref.split(':');
+    const inv = invById[iid];
+    return inv ? { inv, l: (inv.livestock_lines || [])[parseInt(idx)] || null } : null;
+  };
+  const lineGross = (l) => {
+    if (!l) return 0;
+    if (_num(l.gross)) return _num(l.gross);
+    if (l.price_basis === 'per_head') return _num(l.head) * _num(l.price);
+    return _num(l.head) * _num(l.avg_weight_kg) * _num(l.price);
+  };
+
+  const byMob = {};          // mob name → { head, kg, kgHead, dollars }
+  const allocatedHead = {};  // source_ref → head allocated
+  L.moves.filter(m => m.movement_type === 'sale' && m.occurred_on >= start && m.occurred_on <= end).forEach(m => {
+    const name = itemName(m.item_id);
+    const o = byMob[name] ||= { head: 0, kg: 0, kgHead: 0, dollars: 0 };
+    const qty = Math.abs(_num(m.qty));
+    o.head += qty;
+    const src = line(m.source_ref);
+    let attrs = m.attributes; if (typeof attrs === 'string') { try { attrs = JSON.parse(attrs); } catch { attrs = null; } }
+    const wt = _num(attrs?.avg_weight_kg) || _num(src?.l?.avg_weight_kg);
+    if (wt) { o.kg += qty * wt; o.kgHead += qty; }
+    if (src?.l) {
+      const lh = _num(src.l.head) || qty;
+      o.dollars += lineGross(src.l) * (qty / lh);
+      allocatedHead[m.source_ref] = (allocatedHead[m.source_ref] || 0) + qty;
+    }
+  });
+
+  // Cattle invoices in the window whose lines aren't (fully) allocated to a mob yet
+  const un = { head: 0, kg: 0, kgHead: 0, dollars: 0 };
+  _matchInvoices(L.invoices, row.name, L.season).forEach(inv => {
+    const d = inv.left_farm_date || inv.invoice_date || '';
+    if (d < start || d > end) return;
+    const lines = inv.livestock_lines || [];
+    if (!lines.length) { un.dollars += _num(inv.gross_amount) + _num(inv.total_quality_adj); un.head += _num(inv.total_qty); return; }
+    lines.forEach((l, idx) => {
+      const h = _num(l.head); if (!h) return;
+      const left = h - (allocatedHead[`${inv.id}:${idx}`] || 0);
+      if (left <= 0) return;
+      un.head += left;
+      un.dollars += lineGross(l) * (left / h);
+      if (_num(l.avg_weight_kg)) { un.kg += left * _num(l.avg_weight_kg); un.kgHead += left; }
+    });
+  });
+  return { byMob, un, start, end };
+}
+
+function _liveHerd(L, toMonth) {
+  const [start, end] = _seasonWindow(L.season, toMonth);
+  const rows = L.items.map(it => {
+    const ms = L.moves.filter(m => m.item_id === it.id && m.occurred_on <= end);
+    const isOpen = m => m.occurred_on < start || m.reason_code === 'opening_balance';
+    const sum = f => ms.filter(f).reduce((t, m) => t + _num(m.signed_qty), 0);
+    const inP = m => !isOpen(m);
+    const r = {
+      name: it.name,
+      opening: sum(isOpen),
+      births: sum(m => inP(m) && m.movement_type === 'natural_increase'),
+      bought: sum(m => inP(m) && ['purchase','transfer_in','reclass_in'].includes(m.movement_type)),
+      sales:  sum(m => inP(m) && m.movement_type === 'sale'),
+      deaths: sum(m => inP(m) && m.movement_type === 'death'),
+      other:  sum(m => inP(m) && !['natural_increase','purchase','transfer_in','reclass_in','sale','death'].includes(m.movement_type)),
+    };
+    r.closing = r.opening + r.births + r.bought + r.sales + r.deaths + r.other;
+    return r;
+  });
+  return rows.filter(r => r.opening || r.closing || r.births || r.bought || r.sales || r.deaths || r.other);
+}
+
+function _renderLivestock(toMonth) {
+  const L = _live;
+  if (!L?.rows?.length) return;
+  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const mLabel = MONTHS[toMonth - 1];
+  const sg = v => v ? (v > 0 ? '+' : '') + fN(v) : '—';
+
+  L.rows.forEach(row => {
+    const card = L.wrap.querySelector(`[data-live-card="${row.id}"]`);
+    if (!card) return;
+    const A = _liveActuals(L, row, toMonth);
+    const budY = _liveBudget(row);
+    const budT = _liveBudget(row, toMonth);
+
+    // Totals (actual = allocated mobs + not yet allocated)
+    const act = Object.values(A.byMob).concat([A.un]).reduce((t, o) => ({
+      head: t.head + o.head, kg: t.kg + o.kg, kgHead: t.kgHead + o.kgHead, dollars: t.dollars + o.dollars,
+    }), { head: 0, kg: 0, kgHead: 0, dollars: 0 });
+    const avgKg  = o => o.kgHead ? o.kg / o.kgHead : null;
+    const perKg  = o => o.kg && o.head ? (o.dollars * o.kgHead / o.head) / o.kg : null;   // $ of the weighed head ÷ their kg
+    const perHd  = o => o.head ? o.dollars / o.head : null;
+
+    // Economics
+    const eRow = (label, y, t, a, fmt, varOk = true) => `<tr>
+      <td class="mgmt-table-label">${label}</td>
+      <td class="num">${y != null && y !== 0 ? fmt(y) : '—'}</td>
+      <td class="num">${t != null && t !== 0 ? fmt(t) : '—'}</td>
+      <td class="num" style="font-weight:600">${a != null && a !== 0 ? fmt(a) : '—'}</td>
+      <td class="num">${varOk && t && a != null ? `<span style="color:${a - t >= 0 ? 'var(--mgmt-green)' : 'var(--mgmt-red)'};font-weight:600">${a - t >= 0 ? '+' : ''}${fmt(a - t)}</span>` : '—'}</td></tr>`;
+    card.querySelector('[data-live-panel="economics"]').innerHTML = `
+      <table class="mgmt-table">
+        <thead><tr><th>Metric</th><th class="num">Budget (year)</th><th class="num">Budget to ${mLabel}</th><th class="num">Actual to ${mLabel}</th><th class="num">Variance</th></tr></thead>
+        <tbody>
+          <tr class="mgmt-table-group"><td colspan="5">Sales</td></tr>
+          ${eRow('Head sold', budY.head, budT.head, act.head, v => fN(v))}
+          ${eRow('Avg weight (kg/hd)', budY.head ? budY.kg / budY.head : null, budT.head ? budT.kg / budT.head : null, avgKg(act), v => fN(v), false)}
+          ${eRow('Total liveweight (kg)', budY.kg, budT.kg, act.kgHead ? act.kg : null, v => fN(v), false)}
+          <tr class="mgmt-table-group"><td colspan="5">Price</td></tr>
+          ${eRow('$/kg', budY.kg ? budY.dollars / budY.kg : null, budT.kg ? budT.dollars / budT.kg : null, perKg(act), v => fC(v, 2), false)}
+          ${eRow('$/hd', budY.head ? budY.dollars / budY.head : null, budT.head ? budT.dollars / budT.head : null, perHd(act), v => fC(v), false)}
+          <tr class="mgmt-table-total">
+            <td>Gross income</td><td class="num">${fC(budY.dollars)}</td><td class="num">${fC(budT.dollars)}</td>
+            <td class="num">${fC(act.dollars)}</td><td class="num">${budT.dollars ? _varSpan(act.dollars - budT.dollars) : '—'}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="mgmt-live-note">Actuals are cattle sales left farm ${A.start.split('-').reverse().join('/')} – ${A.end.split('-').reverse().join('/')}. Budget to ${mLabel} counts each class in its sale month (or evenly across the year if no month is set).</div>`;
+
+    // Sales by class: budget classes + any mob with sales
+    const names = [...new Set([...(row.cropTypes || []).map(ct => ct.crop_type), ...Object.keys(A.byMob)])];
+    const clsRows = names.map(n => {
+      const ct = (row.cropTypes || []).find(c => _norm(c.crop_type) === _norm(n));
+      const a = Object.entries(A.byMob).find(([k]) => _norm(k) === _norm(n))?.[1] || { head: 0, kg: 0, kgHead: 0, dollars: 0 };
+      const bh = _num(ct?.budget_units), bw = _num(ct?.budget_yield), bp = _num(ct?.price_override);
+      const bd = bh * bw * bp;
+      return `<tr>
+        <td style="font-weight:600">${esc(n)}${ct?.expected_month ? `<div style="font-size:10px;color:var(--hint);font-weight:400">${MONTHS[ct.expected_month-1]}</div>` : ''}${!ct ? `<div style="font-size:10px;color:var(--hint);font-weight:400">not budgeted</div>` : ''}</td>
+        <td class="num">${bh ? fN(bh) : '—'}</td><td class="num">${bw ? fN(bw) : '—'}</td><td class="num">${bp ? fC(bp, 2) : '—'}</td>
+        <td class="num" style="color:var(--mgmt-blue)">${bd ? fC(bd) : '—'}</td>
+        <td class="num" style="font-weight:600">${a.head ? fN(a.head) : '—'}</td><td class="num">${avgKg(a) ? fN(avgKg(a)) : '—'}</td>
+        <td class="num">${perKg(a) ? fC(perKg(a), 2) : '—'}</td>
+        <td class="num" style="color:var(--mgmt-green);font-weight:600">${a.dollars ? fC(a.dollars) : '—'}</td>
+        ${L.write ? `<td class="num actions">${ct ? `<button class="mgmt-row-btn" data-live-edit="${ct.id}">Edit</button><button class="mgmt-row-btn mgmt-row-btn--red" data-live-del="${ct.id}">&times;</button>` : `<button class="mgmt-row-btn" data-live-add-name="${esc(n)}">Budget</button>`}</td>` : ''}
+      </tr>`;
+    }).join('');
+    const unRow = A.un.head || A.un.dollars ? `<tr style="background:#fffbeb">
+        <td style="font-weight:600;color:#92400e">Not yet allocated to a mob<div style="font-size:10px;font-weight:400">Allocate in Stocktake → Livestock</div></td>
+        <td colspan="4"></td>
+        <td class="num" style="font-weight:600">${fN(A.un.head)}</td><td class="num">${avgKg(A.un) ? fN(avgKg(A.un)) : '—'}</td>
+        <td class="num">${perKg(A.un) ? fC(perKg(A.un), 2) : '—'}</td>
+        <td class="num" style="font-weight:600">${fC(A.un.dollars)}</td>${L.write ? '<td></td>' : ''}</tr>` : '';
+    card.querySelector('[data-live-panel="classes"]').innerHTML = `
+      <div style="overflow-x:auto"><table class="mgmt-table" style="min-width:820px">
+        <thead>
+          <tr><th></th><th class="num" colspan="4" style="text-align:center;color:var(--mgmt-blue)">Budget (year)</th><th class="num" colspan="4" style="text-align:center;color:var(--mgmt-green)">Actual to ${mLabel}</th>${L.write ? '<th></th>' : ''}</tr>
+          <tr><th>Class / mob</th><th class="num">Head</th><th class="num">kg/hd</th><th class="num">$/kg</th><th class="num">$</th>
+              <th class="num">Head</th><th class="num">kg/hd</th><th class="num">$/kg</th><th class="num">$</th>${L.write ? '<th></th>' : ''}</tr>
+        </thead>
+        <tbody>
+          ${clsRows || `<tr><td colspan="${L.write ? 10 : 9}" style="color:var(--hint);padding:16px;text-align:center">No budget classes yet — add one below.</td></tr>`}
+          ${unRow}
+          <tr class="mgmt-table-total">
+            <td>Total</td><td class="num">${fN(budY.head)}</td><td class="num">${budY.head ? fN(budY.kg / budY.head) : '—'}</td>
+            <td class="num">${budY.kg ? fC(budY.dollars / budY.kg, 2) : '—'}</td><td class="num">${fC(budY.dollars)}</td>
+            <td class="num">${fN(act.head)}</td><td class="num">${avgKg(act) ? fN(avgKg(act)) : '—'}</td>
+            <td class="num">${perKg(act) ? fC(perKg(act), 2) : '—'}</td><td class="num">${fC(act.dollars)}</td>${L.write ? '<td></td>' : ''}
+          </tr>
+        </tbody>
+      </table></div>
+      ${L.write ? `<div style="padding:10px 18px 14px"><button class="mgmt-add-btn mgmt-add-btn--sm" data-live-add="${row.id}">+ Add budget class</button></div>` : ''}`;
+
+    // Herd numbers
+    const herd = _liveHerd(L, toMonth);
+    const tot = herd.reduce((t, r) => { Object.keys(r).forEach(k => { if (k !== 'name') t[k] = (t[k] || 0) + r[k]; }); return t; }, {});
+    const hCells = r => `<td class="num" style="color:var(--hint)">${r.opening ? fN(r.opening) : '—'}</td><td class="num">${sg(r.births)}</td><td class="num">${sg(r.bought)}</td>
+        <td class="num" style="color:#b45309">${sg(r.sales)}</td><td class="num" style="color:var(--mgmt-red)">${sg(r.deaths)}</td><td class="num">${sg(r.other)}</td>
+        <td class="num" style="font-weight:700">${fN(r.closing)}</td>`;
+    card.querySelector('[data-live-panel="herd"]').innerHTML = herd.length ? `
+      <div style="overflow-x:auto"><table class="mgmt-table" style="min-width:680px">
+        <thead><tr><th>Mob</th><th class="num">Opening</th><th class="num">Births</th><th class="num">Bought / in</th><th class="num">Sales</th><th class="num">Deaths</th><th class="num">Other</th><th class="num">Closing ${mLabel}</th></tr></thead>
+        <tbody>
+          ${herd.map(r => `<tr><td style="font-weight:600">${esc(r.name)}</td>${hCells(r)}</tr>`).join('')}
+          <tr class="mgmt-table-total"><td>Total head</td>${hCells(tot)}</tr>
+        </tbody>
+      </table></div>
+      <div class="mgmt-live-note">From Stocktake → Livestock. Head counts only — the herd isn't valued in this report.</div>`
+      : `<div style="padding:16px 18px;color:var(--hint)">No livestock mobs with a balance yet — set opening balances in Stocktake → Livestock.</div>`;
+
+    // Wire class buttons (rendered after the main wiring pass)
+    card.querySelectorAll('[data-live-add]').forEach(b => b.onclick = () => _openLiveClassModal(null, row, L.farm, L.season, L.items));
+    card.querySelectorAll('[data-live-add-name]').forEach(b => b.onclick = () => _openLiveClassModal({ crop_type: b.dataset.liveAddName }, row, L.farm, L.season, L.items));
+    card.querySelectorAll('[data-live-edit]').forEach(b => b.onclick = () => {
+      const ct = row.cropTypes.find(c => c.id === b.dataset.liveEdit); if (ct) _openLiveClassModal(ct, row, L.farm, L.season, L.items);
+    });
+    card.querySelectorAll('[data-live-del]').forEach(b => {
+      b.onclick = async () => {
+        if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Delete?'; setTimeout(() => { b.dataset.armed = ''; b.innerHTML = '&times;'; }, 3000); return; }
+        try { await dbDelete('mgmt_crop_types', b.dataset.liveDel); toast('Deleted', 'success'); }
+        catch(e) { toast('Delete failed', 'error'); }
+      };
+    });
+  });
+}
+
+function _openLiveClassModal(ct, row, farm, season, items) {
+  const isEdit = !!ct?.id;
+  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const html = `
+    <div class="mgmt-modal-backdrop">
+      <div class="mgmt-modal">
+        <div class="mgmt-modal-header">
+          <div class="mgmt-modal-title">${isEdit ? 'Edit' : 'Add'} budget class — ${esc(row.name)}</div>
+          <button class="mgmt-modal-close">✕</button>
+        </div>
+        <div class="mgmt-modal-body">
+          <div class="mgmt-form-group">
+            <label>Class / mob <span style="color:var(--hint);font-size:10px">use the mob name from Stocktake so actual sales line up</span></label>
+            <input id="lc-name" list="lc-mobs" type="text" class="mgmt-input" value="${esc(ct?.crop_type || '')}" placeholder="e.g. Prior Year - Steers">
+            <datalist id="lc-mobs">${(items || []).map(i => `<option value="${esc(i.name)}">`).join('')}</datalist>
+          </div>
+          <div class="mgmt-form-row">
+            <div class="mgmt-form-group"><label>Head to sell</label>
+              <input id="lc-head" type="number" step="1" class="mgmt-input" value="${ct?.budget_units ?? ''}" placeholder="e.g. 300"></div>
+            <div class="mgmt-form-group"><label>Avg weight (kg/hd)</label>
+              <input id="lc-kg" type="number" step="1" class="mgmt-input" value="${ct?.budget_yield ?? ''}" placeholder="e.g. 380"></div>
+            <div class="mgmt-form-group"><label>Price ($/kg)</label>
+              <input id="lc-price" type="number" step="0.01" class="mgmt-input" value="${ct?.price_override ?? ''}" placeholder="e.g. 3.20"></div>
+          </div>
+          <div class="mgmt-form-row">
+            <div class="mgmt-form-group"><label>Sale month</label>
+              <select id="lc-month" class="mgmt-input"><option value="">— Spread across year —</option>
+                ${_SEASON_MONTHS.map(m => `<option value="${m}" ${ct?.expected_month === m ? 'selected' : ''}>${MONTHS[m-1]}</option>`).join('')}
+              </select></div>
+            <div class="mgmt-form-group"><label>Budget $</label>
+              <div id="lc-total" class="mgmt-input" style="background:var(--page-bg,#f5f7fa);font-weight:600">—</div></div>
+          </div>
+          <div class="mgmt-form-group"><label>Notes (optional)</label>
+            <input id="lc-notes" type="text" class="mgmt-input" value="${esc(ct?.notes || '')}"></div>
+        </div>
+        <div class="mgmt-modal-footer">
+          <button class="mgmt-btn mgmt-btn--ghost" id="lc-cancel">Cancel</button>
+          <button class="mgmt-btn mgmt-btn--primary" id="lc-save">${isEdit ? 'Save changes' : 'Add'}</button>
+        </div>
+      </div>
+    </div>`;
+  _modal?.remove();
+  _modal = document.createElement('div');
+  _modal.innerHTML = html;
+  document.body.appendChild(_modal);
+  const q = sel => _modal.querySelector(sel);
+  const close = () => { _modal?.remove(); _modal = null; };
+  q('#lc-cancel').onclick = close; q('.mgmt-modal-close').onclick = close;
+  const calc = () => {
+    const t = _num(q('#lc-head').value) * _num(q('#lc-kg').value) * _num(q('#lc-price').value);
+    q('#lc-total').textContent = t ? fC(t) : '—';
+  };
+  ['#lc-head', '#lc-kg', '#lc-price'].forEach(s => q(s).addEventListener('input', calc));
+  calc();
+  q('#lc-save').onclick = async () => {
+    const name = q('#lc-name').value.trim();
+    if (!name) { toast('Enter a class or mob', 'warning'); return; }
+    const payload = {
+      income_id: row.id, farm_id: farm.id, season, crop_type: name,
+      budget_units:   parseFloat(q('#lc-head').value)  || null,
+      budget_yield:   parseFloat(q('#lc-kg').value)    || null,
+      price_override: parseFloat(q('#lc-price').value) || null,
+      expected_month: parseInt(q('#lc-month').value)   || null,
+      notes: q('#lc-notes').value.trim() || null,
+    };
+    try {
+      if (isEdit) await dbUpdate('mgmt_crop_types', ct.id, { ...payload, updated_at: new Date().toISOString() });
+      else await dbInsert('mgmt_crop_types', payload);
+      toast('Saved', 'success');
+      close();
+    } catch(e) { console.error(e); toast('Save failed', 'error'); }
+  };
+}
+
 // ── CSS ───────────────────────────────────────────────────────────────────────
 function _css() {
   return `<style>
@@ -2136,6 +2500,7 @@ function _css() {
       font-size: 11px; color: var(--hint); margin-left: 8px;
       font-weight: 400;
     }
+    .mgmt-live-note { padding: 8px 18px 12px; font-size: 11px; color: var(--hint); }
     .mgmt-header-kpis { display: flex; gap: 20px; align-items: flex-end; }
     .mgmt-hkpi { text-align: right; }
     .mgmt-hkpi-label { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--hint); }
