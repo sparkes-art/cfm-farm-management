@@ -1995,6 +1995,7 @@ function _livestockCard(row, invoices, season) {
         <div>
           <div class="mgmt-card-title">${esc(row.name)}</div>
           ${headerSub ? `<div class="mgmt-card-sub">${headerSub}</div>` : ''}
+          ${row.notes ? `<div class="mgmt-live-cardnote">${esc(row.notes)}</div>` : ''}
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <span class="mgmt-badge mgmt-badge-budget">${fC(bud.dollars)} budgeted</span>
@@ -2154,8 +2155,9 @@ function _renderLivestock(toMonth) {
       const one = cts.length === 1 ? cts[0] : null;
       const btns = c => `<button class="mgmt-row-btn" data-live-edit="${c.id}">Edit</button><button class="mgmt-row-btn mgmt-row-btn--red" data-live-del="${c.id}">&times;</button>`;
       const sub = cts.length ? cts.map(c => c.expected_month ? MONTHS[c.expected_month-1] : 'spread').join(' · ') : 'not budgeted';
+      const note = c => c?.notes ? `<div class="mgmt-live-linenote">${esc(c.notes)}</div>` : '';
       const main = `<tr>
-        <td style="font-weight:600">${esc(n)}<div style="font-size:10px;color:var(--hint);font-weight:400">${sub}</div></td>
+        <td style="font-weight:600">${esc(n)}<div style="font-size:10px;color:var(--hint);font-weight:400">${sub}</div>${note(one)}</td>
         <td class="num">${b.head ? fN(b.head) : '—'}</td><td class="num">${b.head && b.kg ? fN(b.kg / b.head) : '—'}</td>
         <td class="num">${b.kg ? fC(b.dollars / b.kg, 2) : '—'}</td>
         <td class="num" style="color:var(--mgmt-blue)">${b.dollars ? fC(b.dollars) : '—'}</td>
@@ -2168,7 +2170,7 @@ function _renderLivestock(toMonth) {
       const lines = cts.length > 1 ? cts.map(c => {
         const h = _num(c.budget_units), w = _num(c.budget_yield), p = _num(c.price_override);
         return `<tr style="font-size:12px;color:var(--hint)">
-          <td style="padding-left:28px">${c.expected_month ? MONTHS[c.expected_month-1] : 'Spread'}</td>
+          <td style="padding-left:28px">${c.expected_month ? MONTHS[c.expected_month-1] : 'Spread'}${note(c)}</td>
           <td class="num">${h ? fN(h) : '—'}</td><td class="num">${w ? fN(w) : '—'}</td><td class="num">${p ? fC(p, 2) : '—'}</td>
           <td class="num">${h * w * p ? fC(h * w * p) : '—'}</td><td colspan="4"></td>
           ${L.write ? `<td class="num actions">${btns(c)}</td>` : ''}
@@ -2518,6 +2520,8 @@ function _css() {
       font-size: 11px; color: var(--hint); margin-left: 8px;
       font-weight: 400;
     }
+    .mgmt-live-cardnote { margin-top: 4px; font-size: 12px; color: var(--ink-mid, #44546a); font-style: italic; max-width: 640px; }
+    .mgmt-live-linenote { margin-top: 2px; font-size: 11px; color: var(--ink-mid, #44546a); font-weight: 400; font-style: italic; }
     .mgmt-live-note { padding: 8px 18px 12px; font-size: 11px; color: var(--hint); }
     .mgmt-header-kpis { display: flex; gap: 20px; align-items: flex-end; }
     .mgmt-hkpi { text-align: right; }
