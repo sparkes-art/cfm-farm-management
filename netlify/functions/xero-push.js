@@ -156,8 +156,9 @@ exports.handler = async (event) => {
           if (!amount) return;
 
           if (line.type === 'income' && line.line_type !== 'qa') {
-            // Sale income line — use per-batch commodity (line.description) not top-level commodity
-            const lineCommodity = line.description || batch.commodity || commodity;
+            // Sale income line — use per-batch commodity (line.description) not top-level commodity.
+            // Livestock lines also carry what was typed (line.detail), kept in the Xero text.
+            const lineCommodity = (line.description || batch.commodity || commodity) + (line.detail && line.detail !== line.description ? ` (${line.detail})` : '');
             const effPrice = line.eff_per_unit || (batchQty ? amount / batchQty : 0);
             const desc = [
               farmName,

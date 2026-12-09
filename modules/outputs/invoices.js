@@ -1806,6 +1806,16 @@ export async function openLivestockForm(container, existing = null) {
 
   const existingLines = existing?.livestock_lines || [{}];
 
+  // Livestock commodity (Cattle, Sheep…) — the management report and monthly report
+  // find livestock sales by this, so it must be a real commodity name, not free text.
+  try { await loadCommodities(farm.id); } catch {}
+  const lsCommodities = getCommodities().filter(c => c.is_livestock && !/indicator/i.test(c.name)).map(c => c.name);
+  if (!lsCommodities.length) lsCommodities.push('Cattle');
+  const savedComm = existing?.livestock_lines?.[0]?.commodity
+    || (() => { try { const b = typeof existing?.batches === 'string' ? JSON.parse(existing.batches) : existing?.batches; return b?.[0]?.lines?.[0]?.description; } catch { return null; } })();
+  const lsCommDefault = lsCommodities.find(n => n.toLowerCase() === String(savedComm || '').toLowerCase())
+    || lsCommodities.find(n => /cattle/i.test(n)) || lsCommodities[0];
+
   const formEl = document.createElement('div');
   formEl.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:500;overflow-y:auto;padding:20px';
 
@@ -1850,6 +1860,11 @@ export async function openLivestockForm(container, existing = null) {
         <div>
           <label class="form-label">Sale yard / location</label>
           <input class="form-input" id="ls-location" type="text" value="${existing?.sale_location||''}" placeholder="e.g. Dubbo, Wagga">
+        </div>
+        <div>
+          <label class="form-label">Commodity <span style="color:var(--red)">*</span></label>
+          <select class="form-select" id="ls-commodity">${lsCommodities.map(n => `<option value="${n}"${n === lsCommDefault ? ' selected' : ''}>${n}</option>`).join('')}</select>
+          <div style="font-size:10px;color:var(--hint);margin-top:2px">Links the sale to this commodity in the management report</div>
         </div>
       </div>
 
@@ -2115,6 +2130,8 @@ export async function openLivestockForm(container, existing = null) {
       });
 
       if (!lines.length) throw new Error('Please add at least one line');
+      const lsCommodity = modal.querySelector('#ls-commodity')?.value || lsCommDefault;
+      lines.forEach(l => { l.commodity = lsCommodity; });
 
       const net = totalGross;
       const notesWithVendor = [notes, vendor ? 'Vendor: ' + vendor : ''].filter(Boolean).join('\n');
@@ -2175,7 +2192,10 @@ export async function openLivestockForm(container, existing = null) {
         rcti_files: statementFiles,
         batches: [{
           qty: totalHead,
-          lines: lines.map(l => ({ type:'income', line_type:'sale', description: [l.category, l.description].filter(Boolean).join(' '), amount: l.gross, eff_per_unit: l.head ? l.gross/l.head : null })),
+          unit: 'head',
+          crop_year: getActiveSeason() || '',
+          // description = commodity (what reports match on); detail = what was typed for the line
+          lines: lines.map(l => ({ type:'income', line_type:'sale', description: lsCommodity, detail: [l.category, l.description].filter(Boolean).join(' '), amount: l.gross, eff_per_unit: l.head ? l.gross/l.head : null })),
           income_files: statementFiles,
         }],
         status: existing?.status || 'pending',

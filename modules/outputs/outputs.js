@@ -8,7 +8,7 @@ import {
   commodityBadge, statusBadge, qs, setContent, currentSeason, formatNumber
 } from '../../js/ui.js?v=1794969436166';
 import { mountContracts, unmountContracts } from './contracts.js?v=1794969436166';
-import { mountInvoices, unmountInvoices, openInvoiceForm } from './invoices.js?v=1794969436166';
+import { mountInvoices, unmountInvoices, openInvoiceForm } from './invoices.js?v=1796790000000';
 import { mountReconciliation, unmountReconciliation } from './reconciliation.js?v=1794969436166';
 import { mountMarketPrices, unmountMarketPrices } from './market-prices.js?v=1794969436166';
 import { buildCommodityCards, drawMiniCharts, buildContractPosition, buildOperationsSummary, buildLivestockPosition } from './commodity-card.js?v=1794969436166';
