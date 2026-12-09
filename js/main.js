@@ -36,7 +36,7 @@ const MODULE_LOADERS = {
     };
   },
   stocktake: async () => {
-    const m = await import('../modules/stocktake/stocktake-dashboard.js?v=1794969436166');
+    const m = await import('../modules/stocktake/stocktake-dashboard.js?v=1796800000000');
     return { mount: m.mountStocktakeDashboard, unmount: m.unmountStocktakeDashboard };
   },
 

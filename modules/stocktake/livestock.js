@@ -1,7 +1,7 @@
 // modules/stocktake/livestock.js
 // Livestock stocktake — mob ledger, movement entry, opening balances
 
-import { dbSelect, dbInsert, dbDelete } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, dbInsert, dbDelete, dbUpdate } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal, qs } from '../../js/ui.js?v=1794969436166';
 
@@ -28,14 +28,19 @@ export async function mountLivestock(container, initialPeriod) {
 async function _render(container, farm, period, allPeriods = []) {
   const wrap = qs('#ls-wrap', container);
 
-  const [items, movements, pendingInvoices] = await Promise.all([
+  const [items, allMovements, pendingInvoices] = await Promise.all([
     dbSelect('stock_items', `farm_id=eq.${farm.id}&category=eq.livestock&active=eq.true&order=subgroup,name`),
-    dbSelect('stock_movements', `farm_id=eq.${farm.id}&select=id,item_id,movement_type,signed_qty,qty,unit,occurred_on,note,source_ref,source_system&order=occurred_on.desc`),
+    dbSelect('stock_movements', `farm_id=eq.${farm.id}&select=id,item_id,location_id,movement_type,direction,signed_qty,qty,unit,occurred_on,note,source_ref,source_system,attributes,reason_code&order=occurred_on.desc`),
     // Livestock invoices in this period that have unallocated lines
     period ? dbSelect('invoices',
       `farm_id=eq.${farm.id}&master_unit=eq.head&invoice_date=gte.${period.period_start}&invoice_date=lte.${period.period_end}&select=id,buyer,invoice_date,left_farm_date,livestock_lines,agent_name,rcti_files`
     ) : Promise.resolve([]),
   ]);
+
+  // Only livestock movements — seed/fert/fuel share the ledger table
+  const lsIds = new Set(items.map(i => i.id));
+  const movements = allMovements.filter(m => lsIds.has(m.item_id));
+  const periodLocked = period?.status === 'locked';
 
   // ── Period timeline ─────────────────────────────────────────
   const timelineHtml = allPeriods.length > 1 ? (() => {
@@ -150,9 +155,15 @@ async function _render(container, farm, period, allPeriods = []) {
       const birthYr = attrs.birth_year || '';
       const sex = attrs.sex || '';
 
-      // Period movement summary
-      const moveIn  = periodMoves.filter(m => (parseFloat(m.signed_qty)||0) > 0).reduce((s,m) => s+(parseFloat(m.signed_qty)||0), 0);
-      const moveOut = periodMoves.filter(m => (parseFloat(m.signed_qty)||0) < 0).reduce((s,m) => s+(parseFloat(m.signed_qty)||0), 0);
+      // Period movement summary, split by what happened
+      const sumOf = (types) => periodMoves.filter(m => types.includes(m.movement_type)).reduce((s,m) => s+(parseFloat(m.signed_qty)||0), 0);
+      const births = sumOf(['natural_increase']);
+      const bought = sumOf(['purchase','transfer_in','reclass_in']);
+      const sold   = sumOf(['sale']);
+      const died   = sumOf(['death']);
+      const other  = periodMoves.filter(m => !['natural_increase','purchase','transfer_in','reclass_in','sale','death'].includes(m.movement_type))
+                                .reduce((s,m) => s+(parseFloat(m.signed_qty)||0), 0);
+      const cell = (v, color) => `<td style="padding:10px 10px;text-align:center;font-size:13px;color:${v ? color : 'var(--hint)'}">${v ? (v > 0 ? '+' : '') + fN(v) : '—'}</td>`;
 
       return `
       <tr style="border-bottom:1px solid var(--border-light)">
@@ -161,8 +172,11 @@ async function _render(container, farm, period, allPeriods = []) {
           <div style="font-size:11px;color:var(--hint);margin-top:1px">${[classLabel, birthYr ? 'b.'+birthYr : '', sex].filter(Boolean).join(' · ')}</div>
         </td>
         <td style="padding:10px 14px;text-align:center;font-size:13px;color:var(--hint)">${opening ? fN(opening) : '—'}</td>
-        <td style="padding:10px 14px;text-align:center;font-size:13px;color:var(--green)">${moveIn ? '+'+fN(moveIn) : '—'}</td>
-        <td style="padding:10px 14px;text-align:center;font-size:13px;color:var(--red)">${moveOut ? fN(moveOut) : '—'}</td>
+        ${cell(births, 'var(--green)')}
+        ${cell(bought, 'var(--blue)')}
+        ${cell(sold, 'var(--amber)')}
+        ${cell(died, 'var(--red)')}
+        ${cell(other, 'var(--ink-mid)')}
         <td style="padding:10px 14px;text-align:center;font-size:15px;font-weight:700;color:var(--ink)">${fN(closing)}</td>
         <td style="padding:10px 14px;text-align:center">
           ${canWrite() ? `<button class="btn btn-ghost btn-sm ls-add-move" data-item-id="${item.id}" data-item-name="${item.name}" style="font-size:11px">+ Movement</button>` : ''}
@@ -178,19 +192,22 @@ async function _render(container, farm, period, allPeriods = []) {
         <span style="font-size:12px;color:rgba(255,255,255,.6)">${fN(groupBalance)} head</span>
       </div>
       <div class="card" style="border-radius:0 0 8px 8px;overflow:hidden;padding:0">
-        <table style="width:100%;border-collapse:collapse">
+        <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:760px">
           <thead>
             <tr style="background:var(--page-bg);border-bottom:1px solid var(--border)">
               <th style="padding:8px 14px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--hint);font-weight:600">Mob</th>
               <th style="padding:8px 14px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--hint);font-weight:600">Opening</th>
-              <th style="padding:8px 14px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--green);font-weight:600">In</th>
-              <th style="padding:8px 14px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--red);font-weight:600">Out</th>
+              <th style="padding:8px 10px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--green);font-weight:600">Births</th>
+              <th style="padding:8px 10px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--blue);font-weight:600">Bought / in</th>
+              <th style="padding:8px 10px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--amber);font-weight:600">Sales</th>
+              <th style="padding:8px 10px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--red);font-weight:600">Deaths</th>
+              <th style="padding:8px 10px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--hint);font-weight:600">Other</th>
               <th style="padding:8px 14px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--hint);font-weight:600">Closing</th>
               <th style="padding:8px 14px;text-align:center;font-size:10px;font-weight:600"></th>
             </tr>
           </thead>
           <tbody>${rowHtml}</tbody>
-        </table>
+        </table></div>
       </div>
     </div>`;
   }).join('');
@@ -205,7 +222,7 @@ async function _render(container, farm, period, allPeriods = []) {
     });
   });
 
-  const movementRows = periodMovements.slice(0, 20).map(m => {
+  const movementRows = periodMovements.slice(0, 60).map(m => {
     const item = items.find(i => i.id === m.item_id);
     const mt = MOVE_TYPES[m.movement_type] || { label: m.movement_type, color: 'var(--hint)' };
     const qty = parseFloat(m.signed_qty) || 0;
@@ -225,6 +242,8 @@ async function _render(container, farm, period, allPeriods = []) {
       <td style="padding:8px 14px;text-align:right;color:var(--hint)">${showWtPrice && avgWt ? fN(avgWt) + ' kg' : '—'}</td>
       <td style="padding:8px 14px;text-align:right;color:var(--hint)">${showWtPrice && price ? '$' + price + (priceBasis === 'per_kg' ? '/kg' : '/hd') : '—'}</td>
       <td style="padding:8px 14px;color:var(--hint)">${m.note || ''}</td>
+      <td style="padding:8px 10px;text-align:right;white-space:nowrap">${canWrite() && !periodLocked && m.reason_code !== 'opening_balance'
+        ? `<button class="btn btn-ghost btn-sm ls-fix-move" data-movement-id="${m.id}" style="font-size:11px;color:var(--blue)">✎ Fix mob</button>` : ''}</td>
     </tr>`;
   }).join('');
 
@@ -251,7 +270,7 @@ async function _render(container, farm, period, allPeriods = []) {
       <div style="padding:10px 14px;border-bottom:1px solid var(--border);background:var(--page-bg)">
         <span style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--hint)">Period movements</span>
       </div>
-      <table style="width:100%;border-collapse:collapse">
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:820px">
         <thead>
           <tr style="background:var(--page-bg);border-bottom:1px solid var(--border)">
             <th style="padding:6px 14px;font-size:9px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--hint);text-align:left">Date</th>
@@ -261,10 +280,11 @@ async function _render(container, farm, period, allPeriods = []) {
             <th style="padding:6px 14px;font-size:9px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--hint);text-align:right">Avg kg</th>
             <th style="padding:6px 14px;font-size:9px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--hint);text-align:right">Price</th>
             <th style="padding:6px 14px;font-size:9px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--hint)">Note</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>${movementRows}</tbody>
-      </table>
+      </table></div>
     </div>` : ''}
 
     <!-- Mob grids -->
@@ -374,8 +394,8 @@ async function _render(container, farm, period, allPeriods = []) {
           if (!newMobId) { toast('Select a mob', 'error'); return false; }
           const qtyVal = parseInt(btn.dataset.head, 10);
           // Delete old movement if it exists
-          if (btn.dataset.movementId) {
-            try { await dbDelete('stock_movements', btn.dataset.movementId); }
+          for (const id of (btn.dataset.movementId || '').split(',').filter(Boolean)) {
+            try { await dbDelete('stock_movements', id); }
             catch(e) { console.warn('Could not delete old movement:', e); }
           }
           // Insert new movement
@@ -398,6 +418,14 @@ async function _render(container, farm, period, allPeriods = []) {
           await _render(container, farm, period, allPeriods);
         }
       });
+    });
+  });
+
+  // Wire "Fix mob" — move or split a movement across mobs
+  wrap.querySelectorAll('.ls-fix-move').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mv = movements.find(m => m.id === btn.dataset.movementId);
+      if (mv) _showFixMobForm(container, farm, items, mv, period, allPeriods);
     });
   });
 
@@ -559,11 +587,98 @@ async function _showMovementForm(container, farm, items, preItemId, preItemName,
   }, 50);
 }
 // ── Unallocated sales panel builder ──────────────────────────
+
+// ── Fix mob: move a movement to another mob, or split it across mobs ──
+function _showFixMobForm(container, farm, items, mv, period, allPeriods = []) {
+  const total = Math.abs(parseFloat(mv.qty) || 0);
+  const typeLabel = (mv.movement_type || '').replace(/_/g, ' ');
+  const mobOpts = (sel) => items.map(i => `<option value="${i.id}"${i.id === sel ? ' selected' : ''}>${i.name}</option>`).join('');
+  const rowHtml = (mobId, head) => `
+    <div class="fx-row" style="display:grid;grid-template-columns:1fr 90px 28px;gap:8px;align-items:center">
+      <select class="form-select fx-mob"><option value="">Select mob…</option>${mobOpts(mobId)}</select>
+      <input class="form-input fx-head" type="number" min="1" step="1" value="${head || ''}" placeholder="Head">
+      <button type="button" class="btn btn-ghost btn-sm fx-del" title="Remove" style="padding:2px 6px">✕</button>
+    </div>`;
+
+  openModal({
+    title: `Fix mob — ${typeLabel}, ${mv.occurred_on}`,
+    bodyHTML: `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <p style="font-size:13px;color:var(--hint)">${total} head${mv.note ? ' · ' + mv.note : ''}. Move them to the right mob, or split them across mobs. Head must still add up to ${total}.</p>
+        <div id="fx-rows" style="display:flex;flex-direction:column;gap:8px">${rowHtml(mv.item_id, total)}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <button type="button" class="btn btn-ghost btn-sm" id="fx-add" style="color:var(--blue)">+ Split to another mob</button>
+          <span id="fx-sum" style="font-size:12px;font-weight:600"></span>
+        </div>
+      </div>`,
+    confirmLabel: 'Save',
+    onMounted: (ov) => {
+      const rows = ov.querySelector('#fx-rows');
+      const sumEl = ov.querySelector('#fx-sum');
+      const recalc = () => {
+        const sum = [...rows.querySelectorAll('.fx-head')].reduce((s, el) => s + (parseInt(el.value) || 0), 0);
+        sumEl.textContent = `${sum} of ${total} head`;
+        sumEl.style.color = sum === total ? 'var(--green)' : 'var(--red)';
+        rows.querySelectorAll('.fx-del').forEach(b => { b.style.visibility = rows.children.length > 1 ? 'visible' : 'hidden'; });
+      };
+      ov.querySelector('#fx-add').addEventListener('click', () => {
+        const first = rows.querySelector('.fx-head');
+        const sum = [...rows.querySelectorAll('.fx-head')].reduce((s, el) => s + (parseInt(el.value) || 0), 0);
+        rows.insertAdjacentHTML('beforeend', rowHtml('', sum >= total ? '' : total - sum));
+        recalc();
+      });
+      rows.addEventListener('input', recalc);
+      rows.addEventListener('click', (e) => {
+        if (e.target.closest('.fx-del') && rows.children.length > 1) { e.target.closest('.fx-row').remove(); recalc(); }
+      });
+      recalc();
+    },
+    onConfirm: async (ov) => {
+      const parts = [...ov.querySelectorAll('.fx-row')].map(r => ({
+        item_id: r.querySelector('.fx-mob').value,
+        qty: parseInt(r.querySelector('.fx-head').value) || 0,
+      }));
+      if (parts.some(p => !p.item_id)) throw new Error('Pick a mob on every line');
+      if (parts.some(p => p.qty <= 0)) throw new Error('Every line needs a head count');
+      if (new Set(parts.map(p => p.item_id)).size !== parts.length) throw new Error('Each mob can only appear once');
+      const sum = parts.reduce((s, p) => s + p.qty, 0);
+      if (sum !== total) throw new Error(`Head adds up to ${sum}, must be ${total}`);
+
+      const [keep, ...extra] = parts;
+      if (!extra.length && keep.item_id === mv.item_id) return; // nothing changed
+
+      // New lines first, then shrink/move the original — same type, date, invoice link and note
+      for (const p of extra) {
+        await dbInsert('stock_movements', {
+          farm_id: farm.id,
+          item_id: p.item_id,
+          location_id: mv.location_id ?? null,
+          movement_type: mv.movement_type,
+          direction: mv.direction,
+          qty: p.qty,
+          unit: mv.unit || 'head',
+          occurred_on: mv.occurred_on,
+          reason_code: mv.reason_code ?? null,
+          source_system: mv.source_system ?? null,
+          source_ref: mv.source_ref ?? null,
+          note: mv.note ?? null,
+          attributes: mv.attributes ?? null,
+        });
+      }
+      await dbUpdate('stock_movements', mv.id, { item_id: keep.item_id, qty: keep.qty });
+
+      const names = parts.map(p => `${items.find(i => i.id === p.item_id)?.name || '?'} ${p.qty}`).join(', ');
+      toast(`Updated: ${names}`, 'success');
+      await _render(container, farm, period, allPeriods);
+    }
+  });
+}
+
 function _buildUnallocatedPanel(pendingInvoices, items, movements) {
   // movements that came from invoices — keyed by "invoiceId:lineIdx"
   const allocatedByKey = {};
   movements.filter(m => m.source_system === 'invoices' && m.source_ref).forEach(m => {
-    allocatedByKey[m.source_ref] = m;
+    (allocatedByKey[m.source_ref] ||= []).push(m);
   });
 
   const unallocated = [];
@@ -573,9 +688,9 @@ function _buildUnallocatedPanel(pendingInvoices, items, movements) {
     inv.livestock_lines.forEach((line, idx) => {
       if (!line.head) return;
       const key = inv.id + ':' + idx;
-      const movement = allocatedByKey[key] || null;
-      if (movement) {
-        allocated.push({ inv, line, idx, movement });
+      const moves = allocatedByKey[key] || null;
+      if (moves) {
+        allocated.push({ inv, line, idx, moves });
       } else {
         unallocated.push({ inv, line, idx });
       }
@@ -636,9 +751,12 @@ function _buildUnallocatedPanel(pendingInvoices, items, movements) {
   // Allocated / archive section
   const idToName = {};
   // items already in scope
-  const archiveRows = allocated.map(({ inv, line, idx, movement }) => {
+  const archiveRows = allocated.map(({ inv, line, idx, moves }) => {
     const buyer = (inv.buyer || inv.agent_name || '—').replace(/"/g, '');
-    const mobName = movement ? (items.find(i => i.id === movement.item_id)?.name || movement.item_id) : '—';
+    const mobName = moves.map(m => {
+      const n = items.find(i => i.id === m.item_id)?.name || m.item_id;
+      return moves.length > 1 ? `${n} ${Math.abs(parseFloat(m.qty) || 0)}` : n;
+    }).join(' · ');
     const docLink = inv.rcti_files?.length
       ? `<a href="${inv.rcti_files[0].url}" target="_blank" style="font-size:10px;color:var(--blue);text-decoration:none">📄</a>`
       : '';
@@ -651,7 +769,7 @@ function _buildUnallocatedPanel(pendingInvoices, items, movements) {
       `<div style="font-weight:600">${line.head} hd</div>`,
       `<div style="color:var(--green);font-weight:500">→ ${mobName}</div>`,
       `<div><button class="btn btn-ghost btn-sm ls-realloc-btn" `,
-      `data-movement-id="${movement?.id||''}" `,
+      `data-movement-id="${moves.map(m => m.id).join(',')}" `,
       `data-invoice-id="${inv.id}" data-line-idx="${idx}" `,
       `data-head="${line.head}" data-date="${inv.left_farm_date || inv.invoice_date}" data-note="Sale to ${buyer}" `,
       `style="font-size:11px;color:var(--amber)">✎ Edit</button></div>`,

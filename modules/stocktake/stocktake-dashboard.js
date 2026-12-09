@@ -501,7 +501,7 @@ async function _navigateTo(section, container) {
     const farm = getActiveFarm();
     const periods = await dbSelect('stock_periods', `farm_id=eq.${farm.id}&status=in.(open,review)&order=period_start.desc&limit=1`);
     const period = periods[0] || null;
-    const { mountLivestock } = await import('./livestock.js?v=1794969436166');
+    const { mountLivestock } = await import('./livestock.js?v=1796800000000');
 
     // Wrap with back button
     const wrap = qs('#stk-dash', container) || container;
