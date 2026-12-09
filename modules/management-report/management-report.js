@@ -161,7 +161,7 @@ async function _render(container) {
       <div class="mgmt-section">
         <div class="mgmt-section-header">
           <span class="mgmt-section-label">Farming Income</span>
-          ${write ? `<button class="mgmt-add-btn" data-section="farming">+ Add Commodity</button>` : ''}
+          ${write ? `<span style="display:flex;gap:8px"><button class="mgmt-add-btn mgmt-add-btn--ghost" id="mgmt-load-budget">⤓ Load from budget upload</button><button class="mgmt-add-btn" data-section="farming">+ Add Commodity</button></span>` : ''}
         </div>
         ${farmingRows.length
           ? _renderFarmingGroups(farmingRows, invoices, harvestRows, season, farm)
@@ -202,6 +202,7 @@ async function _render(container) {
   _renderLivestock(_ytdMonthNow(wrap));
   wrap.querySelector('[data-carried-add]')?.addEventListener('click', () => _openCarriedLineModal(null));
 
+  wrap.querySelector('#mgmt-load-budget')?.addEventListener('click', () => _openBudgetLoad(farm, season, incomeRows, cropTypeRows));
   wrap.querySelectorAll('.mgmt-add-btn[data-section]').forEach(btn => {
     btn.addEventListener('click', () => _openAddModal(btn.dataset.section, farm, season, container));
   });
@@ -2326,6 +2327,121 @@ async function _reloadLiveComments() {
   L.rows.forEach(r => _renderLiveComments(r, toMonth));
 }
 
+
+// ── Load crop budgets from the Budget module upload (budgets table) ───────────
+// The upload holds enterprise lines like "COTTON DL" with area, yield and price.
+// Each line is mapped to a commodity + crop type here (auto-matched, editable),
+// then written as Management Report crop types: area_ha, budget_yield; commodity budget_price.
+async function _openBudgetLoad(farm, season, incomeRows, cropTypeRows) {
+  let lines = [];
+  try { lines = await dbSelect('budgets', `farm_id=eq.${farm.id}&season=eq.${encodeURIComponent(season)}&select=*`); }
+  catch (e) { toast('Could not read the budget upload', 'error'); return; }
+  lines = lines.filter(l => (l.section || 'farming') === 'farming' && (l.area_ha || l.budgeted_yield_per_ha));
+  if (!lines.length) { toast(`No crop lines with area or yield in the ${season} budget upload`, 'warning'); return; }
+
+  const comms = getCommodities().filter(c => !c.is_livestock);
+  const SYN = { dl: 'dryland', dry: 'dryland', irr: 'irrigated', ir: 'irrigated', irrig: 'irrigated', fs: 'fully', ps: 'partially' };
+  const toks = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).map(t => SYN[t] || t);
+  const guess = name => {
+    const bt = toks(name); let best = null, score = 0;
+    comms.forEach(c => getCropTypes(c.id).forEach(ct => {
+      const ctT = toks(ct.name), cT = toks(c.name);
+      const sc = bt.filter(t => ctT.some(x => x.startsWith(t) || t.startsWith(x))).length * 2 + bt.filter(t => cT.some(x => x.startsWith(t) || t.startsWith(x))).length;
+      if (sc > score) { score = sc; best = { comm: c, ct: ct.name }; }
+    }));
+    return best;
+  };
+  const isLive = n => /cattle|livestock|sheep|steer|heifer|cow|bull/i.test(n);
+  const unitOf = l => { const m = /unit:\s*([a-z]+)/i.exec(l.notes || ''); return m ? (/^bale/i.test(m[1]) ? 'bales' : m[1].toLowerCase() === 't' || /^tonne/i.test(m[1]) ? 't' : m[1]) : null; };
+  const commOpts = sel => `<option value="">— Skip —</option>` + comms.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const ctOpts = (cid, sel) => { const list = cid ? getCropTypes(cid) : []; return `<option value="">— Select —</option>` + list.map(t => `<option ${t.name === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join(''); };
+
+  const rowsHtml = lines.map((l, i) => {
+    const g = isLive(l.commodity) ? null : guess(l.commodity);
+    return `<tr data-i="${i}">
+      <td style="font-weight:600">${esc(l.commodity)}</td>
+      <td class="num">${l.area_ha ? fN(l.area_ha, 1) : '—'}</td><td class="num">${l.budgeted_yield_per_ha ? fN(l.budgeted_yield_per_ha, 2) : '—'}</td>
+      <td class="num">${l.budgeted_price ? fC(l.budgeted_price, 2) : '—'}</td><td class="num">${fC(l.budgeted_gross_revenue)}</td>
+      <td><select class="mgmt-input bl-comm" style="padding:4px 6px">${commOpts(g?.comm.id)}</select></td>
+      <td><select class="mgmt-input bl-ct" style="padding:4px 6px">${ctOpts(g?.comm.id, g?.ct)}</select></td>
+    </tr>`;
+  }).join('');
+
+  _modal?.remove();
+  _modal = document.createElement('div');
+  _modal.innerHTML = `
+    <div class="mgmt-modal-backdrop">
+      <div class="mgmt-modal" style="max-width:1080px;width:96vw">
+        <div class="mgmt-modal-header">
+          <div class="mgmt-modal-title">Load crop budget from the ${esc(season)} budget upload</div>
+          <button class="mgmt-modal-close">✕</button>
+        </div>
+        <div class="mgmt-modal-body">
+          <p style="font-size:12px;color:var(--hint);margin:0 0 10px">Check each budget line goes to the right commodity and crop type, or set it to Skip. Applying sets each crop type's budget area and yield, and the commodity's budget price (production-weighted when several lines share a commodity). Existing crop types with the same name are updated; nothing is deleted. Cattle is set up separately.</p>
+          <div style="overflow:auto;max-height:60vh"><table class="mgmt-table" style="min-width:900px">
+            <thead><tr><th>Budget line</th><th class="num">Area (ha)</th><th class="num">Yield /ha</th><th class="num">Price</th><th class="num">Budget $</th><th>Commodity</th><th>Crop type</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table></div>
+        </div>
+        <div class="mgmt-modal-footer">
+          <button class="mgmt-btn mgmt-btn--ghost" id="bl-cancel">Cancel</button>
+          <button class="mgmt-btn mgmt-btn--primary" id="bl-apply">Apply</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(_modal);
+  const close = () => { _modal?.remove(); _modal = null; };
+  _modal.querySelector('#bl-cancel').onclick = close;
+  _modal.querySelector('.mgmt-modal-close').onclick = close;
+  _modal.querySelectorAll('.bl-comm').forEach(sel => sel.addEventListener('change', () => {
+    sel.closest('tr').querySelector('.bl-ct').innerHTML = ctOpts(sel.value, null);
+  }));
+
+  _modal.querySelector('#bl-apply').onclick = async () => {
+    const btn = _modal.querySelector('#bl-apply');
+    const picks = [..._modal.querySelectorAll('tbody tr')].map(tr => {
+      const l = lines[+tr.dataset.i];
+      const cid = tr.querySelector('.bl-comm').value, ct = tr.querySelector('.bl-ct').value;
+      return cid ? { l, comm: comms.find(c => c.id === cid), ct } : null;
+    }).filter(Boolean);
+    if (!picks.length) { toast('Nothing mapped — every line is set to Skip', 'warning'); return; }
+    if (picks.some(p => !p.ct)) { toast('Pick a crop type for every mapped line', 'warning'); return; }
+    const dup = picks.map(p => p.comm.name + '|' + p.ct).find((k, i, a) => a.indexOf(k) !== i);
+    if (dup) { toast(`Two budget lines map to ${dup.replace('|', ' · ')}`, 'warning'); return; }
+    btn.disabled = true; btn.textContent = 'Applying…';
+    try {
+      const byComm = {};
+      picks.forEach(p => (byComm[p.comm.name] ||= []).push(p));
+      for (const [name, ps] of Object.entries(byComm)) {
+        let inc = incomeRows.find(r => r.section === 'farming' && _norm(r.name) === _norm(name));
+        const prod = p => _num(p.l.area_ha) * _num(p.l.budgeted_yield_per_ha);
+        const wProd = ps.reduce((t, p) => t + (p.l.budgeted_price ? prod(p) : 0), 0);
+        const price = wProd ? ps.reduce((t, p) => t + prod(p) * _num(p.l.budgeted_price), 0) / wProd
+                            : (ps.find(p => p.l.budgeted_price)?.l.budgeted_price ?? null);
+        if (!inc) {
+          inc = await dbInsert('mgmt_income', { farm_id: farm.id, season, section: 'farming', name,
+            unit: unitOf(ps[0].l) || _unitForCommodity(ps[0].comm) || 't', budget_price: price });
+          if (Array.isArray(inc)) inc = inc[0];
+        } else if (price != null) {
+          await dbUpdate('mgmt_income', inc.id, { budget_price: price, updated_at: new Date().toISOString() });
+        }
+        for (const p of ps) {
+          const payload = { area_ha: _num(p.l.area_ha) || null, budget_yield: _num(p.l.budgeted_yield_per_ha) || null, budget_production: null,
+                            notes: `From budget upload: ${p.l.commodity}` };
+          const ex = cropTypeRows.find(c => c.income_id === inc.id && _norm(c.crop_type) === _norm(p.ct) && !c.expected_month);
+          if (ex) await dbUpdate('mgmt_crop_types', ex.id, { ...payload, updated_at: new Date().toISOString() });
+          else await dbInsert('mgmt_crop_types', { income_id: inc.id, farm_id: farm.id, season, crop_type: p.ct, ...payload });
+        }
+      }
+      toast(`Loaded ${picks.length} budget line${picks.length === 1 ? '' : 's'} into the Management Report`, 'success');
+      close();
+    } catch (e) {
+      console.error(e); toast('Load failed: ' + (e.message || e), 'error');
+      btn.disabled = false; btn.textContent = 'Apply';
+    }
+  };
+}
+
 function _openLiveClassModal(ct, row, farm, season, items) {
   const isEdit = !!ct?.id;
   const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -2639,6 +2755,7 @@ function _css() {
       .mgmt-live-grid { grid-template-columns: 1fr; }
       .mgmt-live-comments { border-left: none; border-top: 1px solid var(--border); max-height: none; }
     }
+    .mgmt-add-btn--ghost { background: transparent !important; color: var(--mgmt-blue, #1a5fb4) !important; border: 1px solid var(--border) !important; }
     .mgmt-live-cardnote { margin-top: 4px; font-size: 12px; color: var(--ink-mid, #44546a); font-style: italic; max-width: 640px; }
     .mgmt-live-linenote { margin-top: 2px; font-size: 11px; color: var(--ink-mid, #44546a); font-weight: 400; font-style: italic; }
     .mgmt-live-note { padding: 8px 18px 12px; font-size: 11px; color: var(--hint); }

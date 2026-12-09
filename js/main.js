@@ -45,7 +45,7 @@ const MODULE_LOADERS = {
     return { mount: m.mountRecommendations, unmount: m.unmountRecommendations };
   },
   agronomy: async () => {
-    const m = await import('../modules/agronomy/agronomy.js?v=1796900000000');
+    const m = await import('../modules/agronomy/agronomy.js?v=1796910000000');
     return { mount: m.mountAgronomy, unmount: m.unmountAgronomy };
   },
   operations: async () => {
@@ -64,11 +64,11 @@ const MODULE_LOADERS = {
     return { mount: m.mountBudget, unmount: m.unmountBudget };
   },
   'management-report': async () => {
-    const m = await import('../modules/management-report/management-report.js?v=1796870000000');
+    const m = await import('../modules/management-report/management-report.js?v=1796910000000');
     return { mount: m.mountManagementReport, unmount: m.unmountManagementReport };
   },
   'monthly-report': async () => {
-    const m = await import('../modules/monthly-report/monthly-report.js?v=1796890000000');
+    const m = await import('../modules/monthly-report/monthly-report.js?v=1796910000000');
     return { mount: m.mountMonthlyReport, unmount: m.unmountMonthlyReport };
   },
   acquisitions: async () => {

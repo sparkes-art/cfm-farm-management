@@ -749,7 +749,7 @@ function openBulkPlan(D) {
       };
       const filter = () => {
         const t = (q.value || '').toLowerCase(), tp = ty?.value || '';
-        rows.forEach(r => { r.hidden = !(r.dataset.name.includes(t) && (!tp || r.dataset.type === tp)); });
+        rows.forEach(r => { const show = r.dataset.name.includes(t) && (!tp || r.dataset.type === tp); r.hidden = !show; r.style.display = show ? 'grid' : 'none'; });
       };
       q.addEventListener('input', filter); ty?.addEventListener('change', filter);
       ov.querySelector('#cp3-bp-all').addEventListener('click', () => { rows.filter(r => !r.hidden).forEach(r => { const c = r.querySelector('.cp3-bp-chk'); if (!c.disabled) c.checked = true; }); recount(); });

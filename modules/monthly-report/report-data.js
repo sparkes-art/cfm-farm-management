@@ -175,16 +175,19 @@ function cropping(D, season, month, reforecasts = {}) {
     const mt = D.mgmtTypes.find(t => norm(t.crop_type) === norm(c.crop));
     const parent = mt && D.mgmtIncome.find(i => i.id === mt.income_id);
     const unit = parent?.unit === 'bales' ? 'b' : (parent?.unit || 't');
-    const budgetHa = mt?.area_ha ? num(mt.area_ha) : c.planHa;
-    const budgetYield = mt?.budget_yield ? num(mt.budget_yield) : (c.yieldTarget.length ? c.yieldTarget.reduce((a, b) => a + b, 0) / c.yieldTarget.length : null);
+    // Budget comes only from the Management Report crop types — never from the crop plan,
+    // so changing the plan can't move the budget. No match = no budget (flagged in the builder).
+    const budgetHa = mt?.area_ha != null ? num(mt.area_ha) : null;
+    const budgetYield = mt?.budget_yield != null ? num(mt.budget_yield) : null;
+    const planYield = c.yieldTarget.length ? c.yieldTarget.reduce((a, b) => a + b, 0) / c.yieldTarget.length : null;
     const refc = reforecasts[norm(c.crop)];
-    const reYield = refc != null && refc !== '' ? num(refc) : budgetYield;
+    const reYield = refc != null && refc !== '' ? num(refc) : (budgetYield ?? planYield);
     const plantedHa = planted[norm(c.crop)] || 0;
     const estHa = Math.max(0, Math.max(c.planHa, plantedHa) - c.outHa);
     return {
-      crop: c.crop, commodity: parent?.name || c.crop, unit, budgetHa, plantedHa, outHa: c.outHa,
+      crop: c.crop, commodity: parent?.name || c.crop, unit, budgetHa, planHa: c.planHa, plantedHa, outHa: c.outHa, noBudget: !mt,
       budgetYield, reYield, reforecastChanged: refc != null && refc !== '' && budgetYield != null && num(refc) !== budgetYield,
-      budgetProd: budgetYield != null ? budgetHa * budgetYield : null,
+      budgetProd: budgetYield != null && budgetHa != null ? budgetHa * budgetYield : null,
       estProd: reYield != null ? estHa * reYield : null,
     };
   });
