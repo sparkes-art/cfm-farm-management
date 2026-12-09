@@ -2140,11 +2140,11 @@ function _renderLivestock(toMonth) {
         <tbody>
           <tr class="mgmt-table-group"><td colspan="5">Sales</td></tr>
           ${eRow('Head sold', budY.head, budT.head, act.head, v => fN(v))}
-          ${eRow('Avg weight (kg/hd)', budY.head ? budY.kg / budY.head : null, budT.head ? budT.kg / budT.head : null, avgKg(act), v => fN(v), false)}
-          ${eRow('Total liveweight (kg)', budY.kg, budT.kg, act.kgHead ? act.kg : null, v => fN(v), false)}
+          ${eRow('Avg weight (kg/hd)', budY.head ? budY.kg / budY.head : null, budT.head ? budT.kg / budT.head : null, avgKg(act), v => fN(v))}
+          ${eRow('Total liveweight (kg)', budY.kg, budT.kg, act.kgHead ? act.kg : null, v => fN(v))}
           <tr class="mgmt-table-group"><td colspan="5">Price</td></tr>
-          ${eRow('$/kg', budY.kg ? budY.dollars / budY.kg : null, budT.kg ? budT.dollars / budT.kg : null, perKg(act), v => fC(v, 2), false)}
-          ${eRow('$/hd', budY.head ? budY.dollars / budY.head : null, budT.head ? budT.dollars / budT.head : null, perHd(act), v => fC(v), false)}
+          ${eRow('$/kg', budY.kg ? budY.dollars / budY.kg : null, budT.kg ? budT.dollars / budT.kg : null, perKg(act), v => fC(v, 2))}
+          ${eRow('$/hd', budY.head ? budY.dollars / budY.head : null, budT.head ? budT.dollars / budT.head : null, perHd(act), v => fC(v))}
           <tr class="mgmt-table-total">
             <td>Gross income</td><td class="num">${fC(budY.dollars)}</td><td class="num">${fC(budT.dollars)}</td>
             <td class="num">${fC(act.dollars)}</td><td class="num">${budT.dollars ? _varSpan(act.dollars - budT.dollars) : '—'}</td>
