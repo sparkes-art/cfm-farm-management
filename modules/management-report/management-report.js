@@ -42,6 +42,7 @@ export async function mountManagementReport(container) {
     _subs.push(subscribeTable('invoices',         farm.id, () => _render(container)));
     _subs.push(subscribeTable('harvest_records',  farm.id, () => _render(container)));
     _subs.push(subscribeTable('stock_movements',  farm.id, () => _render(container)));
+    _subs.push(subscribeTable('management_comments', farm.id, () => _reloadLiveComments()));
   }
 }
 
@@ -79,8 +80,12 @@ async function _render(container) {
   const farmingRows   = incomeWithTypes.filter(r => r.section === 'farming');
 
   // Livestock ledger (herd numbers + sales by mob) — only when a livestock line exists
-  let liveItems = [], liveMoves = [];
+  let liveItems = [], liveMoves = [], liveComments = [], liveProfiles = [];
   if (farmingRows.some(_isLivestockRow)) {
+    [liveComments, liveProfiles] = await Promise.all([
+      dbSelect('management_comments', `farm_id=eq.${farm.id}&season=eq.${season}&row_key=like.income:*&select=*&order=created_at.desc`).catch(() => []),
+      dbSelect('user_profiles', 'select=id,full_name&limit=500').catch(() => []),
+    ]);
     liveItems = await dbSelect('stock_items', `farm_id=eq.${farm.id}&category=eq.livestock&select=id,name,subgroup,attributes&order=name`).catch(() => []);
     if (liveItems.length) {
       liveMoves = await dbSelect('stock_movements',
@@ -192,7 +197,8 @@ async function _render(container) {
   // ── Wire events ─────────────────────────────────────────────────────────────
   _carried = { el: wrap.querySelector('#mgmt-carried'), rows: carryoverRows, invoices, season, farm, write };
   _renderCarried(_ytdMonthNow(wrap));
-  _live = { wrap, rows: farmingRows.filter(_isLivestockRow), invoices, items: liveItems, moves: liveMoves, season, farm, write };
+  _live = { wrap, rows: farmingRows.filter(_isLivestockRow), invoices, items: liveItems, moves: liveMoves, season, farm, write,
+            comments: liveComments, profiles: Object.fromEntries(liveProfiles.map(p => [p.id, p.full_name])) };
   _renderLivestock(_ytdMonthNow(wrap));
   wrap.querySelector('[data-carried-add]')?.addEventListener('click', () => _openCarriedLineModal(null));
 
@@ -1990,7 +1996,7 @@ function _livestockCard(row, invoices, season) {
   const tab = (k, label) => `<div class="mgmt-tab ${activeTab===k?'active':''}" data-tab="${k}" data-income="${row.id}">${label}</div>`;
   const panel = (k) => `<div class="mgmt-tab-panel" data-tab="${k}" data-live-panel="${k}" ${activeTab!==k?'hidden':''}></div>`;
   return `
-    <div class="mgmt-card ${cardCollapsed ? 'mgmt-card--collapsed' : ''}" id="card-${row.id}" data-live-card="${row.id}">
+    <div class="mgmt-card mgmt-card--live ${cardCollapsed ? 'mgmt-card--collapsed' : ''}" id="card-${row.id}" data-live-card="${row.id}">
       <div class="mgmt-card-header">
         <div>
           <div class="mgmt-card-title">${esc(row.name)}</div>
@@ -2008,10 +2014,15 @@ function _livestockCard(row, invoices, season) {
         </div>
       </div>
       <div class="mgmt-card-collapsible" ${cardCollapsed ? 'hidden' : ''}>
-        <div class="mgmt-tabs">${tab('economics','Economics')}${tab('classes','Sales by class')}${tab('herd','Herd')}${tab('ytd','YTD Budget vs Actual')}</div>
-        ${panel('economics')}${panel('classes')}${panel('herd')}
-        <div class="mgmt-tab-panel mgmt-ytd-panel" data-tab="ytd" data-ytd-income="${row.id}" data-budget="${bud.dollars}" data-schedule="${esc(JSON.stringify(row.payment_schedule||null))}" data-actual="${actualIncome}" ${activeTab!=='ytd' ? 'hidden' : ''}>
-          <div class="mgmt-ytd-loading">Loading YTD…</div>
+        <div class="mgmt-live-grid">
+          <div class="mgmt-live-main">
+            <div class="mgmt-tabs">${tab('economics','Economics')}${tab('classes','Sales by class')}${tab('herd','Herd')}${tab('ytd','YTD')}</div>
+            ${panel('economics')}${panel('classes')}${panel('herd')}
+            <div class="mgmt-tab-panel mgmt-ytd-panel" data-tab="ytd" data-ytd-income="${row.id}" data-budget="${bud.dollars}" data-schedule="${esc(JSON.stringify(row.payment_schedule||null))}" data-actual="${actualIncome}" ${activeTab!=='ytd' ? 'hidden' : ''}>
+              <div class="mgmt-ytd-loading">Loading YTD…</div>
+            </div>
+          </div>
+          <aside class="mgmt-live-comments" data-live-comments="${row.id}"></aside>
         </div>
       </div>
     </div>`;
@@ -2221,6 +2232,8 @@ function _renderLivestock(toMonth) {
       <div class="mgmt-live-note">From Stocktake → Livestock. Head counts only — the herd isn't valued in this report.</div>`
       : `<div style="padding:16px 18px;color:var(--hint)">No livestock mobs with a balance yet — set opening balances in Stocktake → Livestock.</div>`;
 
+    _renderLiveComments(row, toMonth);
+
     // Wire class buttons (rendered after the main wiring pass)
     card.querySelectorAll('[data-live-add]').forEach(b => b.onclick = () => _openLiveClassModal(null, row, L.farm, L.season, L.items));
     card.querySelectorAll('[data-live-add-name]').forEach(b => b.onclick = () => _openLiveClassModal({ crop_type: b.dataset.liveAddName }, row, L.farm, L.season, L.items));
@@ -2235,6 +2248,82 @@ function _renderLivestock(toMonth) {
       };
     });
   });
+}
+
+
+// ── Comments beside the livestock card (management_comments, row_key 'income:<id>') ──
+function _monthKey(season, m) {
+  const y = parseInt(String(season).slice(0, 4));
+  return `${m >= 7 ? y : y + 1}-${String(m).padStart(2, '0')}`;
+}
+
+function _renderLiveComments(row, toMonth) {
+  const L = _live;
+  const box = L?.wrap.querySelector(`[data-live-comments="${row.id}"]`);
+  if (!box) return;
+  const me = getSession()?.user?.id || null;
+  const key = `income:${row.id}`;
+  const list = (L.comments || []).filter(c => c.row_key === key);
+  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const when = ts => {
+    const d = new Date(ts);
+    return isNaN(d) ? '' : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+  const monthTag = mk => mk ? `${MONTHS[parseInt(mk.slice(5)) - 1]} ${mk.slice(2, 4)}` : '';
+  box.innerHTML = `
+    <div class="mgmt-lc-head">Comments <span>${list.length || ''}</span></div>
+    ${L.write ? `
+    <div class="mgmt-lc-new">
+      <textarea class="mgmt-input mgmt-lc-text" rows="2" placeholder="Add a comment for ${MONTHS[toMonth - 1]}…"></textarea>
+      <button class="mgmt-btn mgmt-btn--primary mgmt-lc-post">Post</button>
+    </div>` : ''}
+    <div class="mgmt-lc-list">
+      ${list.length ? list.map(c => `
+        <div class="mgmt-lc-item">
+          <div class="mgmt-lc-meta">
+            <strong>${esc(L.profiles[c.created_by] || 'Unknown user')}</strong>
+            <span>${when(c.created_at)}</span>
+            ${c.month ? `<span class="mgmt-lc-tag">${monthTag(c.month)}</span>` : ''}
+            ${L.write && c.created_by && c.created_by === me ? `<button class="mgmt-lc-del" data-lc-del="${c.id}" title="Delete">✕</button>` : ''}
+          </div>
+          <div class="mgmt-lc-body">${esc(c.comment).replace(/\n/g, '<br>')}</div>
+        </div>`).join('') : `<div class="mgmt-lc-empty">No comments yet.</div>`}
+    </div>`;
+
+  const post = box.querySelector('.mgmt-lc-post');
+  if (post) post.onclick = async () => {
+    const ta = box.querySelector('.mgmt-lc-text');
+    const text = ta.value.trim();
+    if (!text) return;
+    post.disabled = true; post.textContent = 'Posting…';
+    try {
+      await dbInsert('management_comments', {
+        farm_id: L.farm.id, season: L.season, month: _monthKey(L.season, toMonth),
+        row_key: key, comment: text, created_by: me,
+      });
+      await _reloadLiveComments();
+    } catch (e) {
+      console.error(e); toast('Could not save comment', 'error');
+      post.disabled = false; post.textContent = 'Post';
+    }
+  };
+  box.querySelectorAll('[data-lc-del]').forEach(b => {
+    b.onclick = async () => {
+      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Delete?'; setTimeout(() => { b.dataset.armed = ''; b.textContent = '✕'; }, 3000); return; }
+      try { await dbDelete('management_comments', b.dataset.lcDel); await _reloadLiveComments(); }
+      catch (e) { toast('Delete failed', 'error'); }
+    };
+  });
+}
+
+async function _reloadLiveComments() {
+  const L = _live;
+  if (!L?.rows?.length) return;
+  try {
+    L.comments = await dbSelect('management_comments', `farm_id=eq.${L.farm.id}&season=eq.${L.season}&row_key=like.income:*&select=*&order=created_at.desc`);
+  } catch (e) { return; }
+  const toMonth = _ytdMonthNow(L.wrap);
+  L.rows.forEach(r => _renderLiveComments(r, toMonth));
 }
 
 function _openLiveClassModal(ct, row, farm, season, items) {
@@ -2519,6 +2608,36 @@ function _css() {
     .mgmt-card-group-members {
       font-size: 11px; color: var(--hint); margin-left: 8px;
       font-weight: 400;
+    }
+    /* Livestock card: compact tables + comments column */
+    .mgmt-card--live .mgmt-card-header { padding: 10px 14px 8px; }
+    .mgmt-card--live .mgmt-tabs { padding: 0 10px; }
+    .mgmt-card--live .mgmt-tab { padding: 7px 10px; font-size: 11.5px; }
+    .mgmt-card--live .mgmt-table { font-size: 11.5px; }
+    .mgmt-card--live .mgmt-table th { padding: 5px 8px; font-size: 9.5px; }
+    .mgmt-card--live .mgmt-table td { padding: 4px 8px; }
+    .mgmt-card--live .mgmt-table-label { padding-left: 14px !important; }
+    .mgmt-card--live .mgmt-table-group td { padding: 3px 8px !important; font-size: 9.5px; }
+    .mgmt-card--live .mgmt-live-note { padding: 6px 12px 8px; font-size: 10.5px; }
+    .mgmt-live-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+    .mgmt-live-main { min-width: 0; }
+    .mgmt-live-comments { border-left: 1px solid var(--border); background: var(--page-bg, #f7f9fb); display: flex; flex-direction: column; max-height: 420px; min-width: 0; }
+    .mgmt-lc-head { padding: 8px 12px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--hint); border-bottom: 1px solid var(--border); }
+    .mgmt-lc-head span { margin-left: 4px; color: var(--ink-mid, #44546a); }
+    .mgmt-lc-new { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+    .mgmt-lc-new textarea { font-family: inherit; font-size: 12px; resize: vertical; min-height: 44px; width: 100%; box-sizing: border-box; }
+    .mgmt-lc-new .mgmt-btn { align-self: flex-end; padding: 4px 14px; font-size: 12px; }
+    .mgmt-lc-list { overflow-y: auto; flex: 1; }
+    .mgmt-lc-item { padding: 8px 12px; border-bottom: 1px solid var(--border-light, #eef1f4); }
+    .mgmt-lc-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--hint); }
+    .mgmt-lc-meta strong { color: var(--ink); font-weight: 600; }
+    .mgmt-lc-tag { background: #e8eef6; color: #1e3a5f; border-radius: 8px; padding: 0 6px; font-size: 10px; }
+    .mgmt-lc-del { margin-left: auto; background: none; border: none; color: var(--hint); cursor: pointer; font-size: 10px; }
+    .mgmt-lc-body { font-size: 12px; color: var(--ink); margin-top: 3px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
+    .mgmt-lc-empty { padding: 14px 12px; font-size: 12px; color: var(--hint); }
+    @media (max-width: 900px) {
+      .mgmt-live-grid { grid-template-columns: 1fr; }
+      .mgmt-live-comments { border-left: none; border-top: 1px solid var(--border); max-height: none; }
     }
     .mgmt-live-cardnote { margin-top: 4px; font-size: 12px; color: var(--ink-mid, #44546a); font-style: italic; max-width: 640px; }
     .mgmt-live-linenote { margin-top: 2px; font-size: 11px; color: var(--ink-mid, #44546a); font-weight: 400; font-style: italic; }
