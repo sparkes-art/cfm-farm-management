@@ -1,0 +1,254 @@
+// modules/monthly-report/report-pages.js
+// Draws the Monthly Report as A4 landscape pages (1123 × 794 px = 297 × 210 mm).
+// Same markup for the in-app preview and the exported PDF, so what you see is what prints.
+// Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
+// Space Grotesk headings, Inter text.
+
+import { monthLabel, monthShort } from './report-data.js?v=1796780000000';
+
+const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
+const n1 = v => v == null || isNaN(v) ? '–' : (+v).toLocaleString('en-AU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const money = v => v == null || isNaN(v) ? '–' : (Math.abs(v) >= 10000 ? `${v < 0 ? '−' : ''}$${Math.round(Math.abs(v) / 1000).toLocaleString('en-AU')}k` : `${v < 0 ? '−' : ''}$${Math.round(Math.abs(v)).toLocaleString('en-AU')}`);
+const signed = (v, f) => v == null || isNaN(v) ? '–' : (v > 0 ? '+' : v < 0 ? '−' : '') + f(Math.abs(v));
+const fmtDate = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) : '';
+const para = t => esc(t || '').split(/\n{2,}/).filter(Boolean).map(p => `<p class="rp-p">${p.replace(/\n/g, '<br>')}</p>`).join('');
+
+export const PAGE_CSS = `
+.rp-page{width:1123px;height:794px;box-sizing:border-box;padding:36px 48px 64px;background:#FFFFFF;font-family:Inter,Arial,sans-serif;color:#1A2535;display:flex;flex-direction:column;gap:14px;position:relative;overflow:hidden;font-variant-numeric:tabular-nums}
+.rp-page *{box-sizing:border-box}
+.rp-head{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #D9D6CC;padding-bottom:10px}
+.rp-head img{width:110px;height:28px;object-fit:contain}
+.rp-head span{font-size:12px;color:#5B6472}
+.rp-foot{position:absolute;left:48px;right:48px;bottom:24px;display:flex;justify-content:space-between;border-top:1px solid #D9D6CC;padding-top:8px;font-size:11.5px;color:#5B6472}
+.rp-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px;flex:1;min-height:0}
+.rp-col{display:flex;flex-direction:column;gap:12px;min-width:0}
+.rp-h2{margin:0;font-family:'Space Grotesk',Arial,sans-serif;font-size:20px;font-weight:700}
+.rp-h2.gap{margin-top:6px}
+.rp-p{margin:0;font-size:13.5px;line-height:1.55}
+.rp-note{margin:0;font-size:12px;line-height:1.5;color:#4A5568}
+.rp-label{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#2F6B4F}
+.rp-t{width:100%;border-collapse:separate;border-spacing:0;font-size:12px}
+.rp-t th,.rp-t td{padding:6px 7px;border-bottom:1px solid #D9D6CC;text-align:left;vertical-align:top}
+.rp-t thead th{font-size:10.5px;font-weight:600;color:#4A5568;border-bottom:1.5px solid #1A2535}
+.rp-t tbody tr:last-child td,.rp-t tbody tr:last-child th{border-bottom:1.5px solid #1A2535}
+.rp-t tfoot th,.rp-t tfoot td{border-bottom:0;font-weight:700}
+.rp-t tbody th{font-weight:500}
+.rp-t .r{text-align:right}
+.rp-t.tight th,.rp-t.tight td{padding:4px 7px}
+.rp-sub{font-size:11px;color:#5B6472}
+.rp-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.rp-tile{border:1px solid #D9D6CC;border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+.rp-tile .k{font-size:11.5px;color:#4A5568}
+.rp-tile .v{font-family:'Space Grotesk',Arial,sans-serif;font-size:19px;font-weight:700}
+.rp-tile .s{font-size:11px;color:#4A5568}
+.rp-tile.dark{background:#1A2535;border-color:#1A2535;color:#F5F4EF}.rp-tile.dark .k,.rp-tile.dark .s{color:#C9D3DE}
+.rp-tile.green{background:#2F6B4F;border-color:#2F6B4F;color:#F5F4EF}.rp-tile.green .k,.rp-tile.green .s{color:#D7E8DE}
+.rp-tile.line{border:1.5px solid #1A2535}
+.rp-quote{border-left:3px solid #2F6B4F;padding:2px 0 2px 12px;display:flex;flex-direction:column;gap:4px}
+.rp-quote span:first-child{font-size:13px;line-height:1.5;font-style:italic}
+.rp-quote span:last-child{font-size:12px;color:#4A5568}
+.rp-agro{display:flex;flex-direction:column;gap:8px;background:#F4F6F2;border-radius:6px;padding:12px 14px}
+.rp-agro .t{font-size:13px;line-height:1.5}
+.rp-agro .w{font-size:12px;color:#4A5568}
+.rp-obar{display:flex;flex-direction:column;gap:4px}
+.rp-obar .row{display:flex;justify-content:space-between;font-size:12.5px}
+.rp-obar .bar{height:10px;background:#E9E6DC;border-radius:5px;overflow:hidden}
+.rp-obar .bar div{height:100%;background:#2F6B4F}
+.rp-photo{display:flex;flex-direction:column;gap:6px}
+.rp-photo img{width:100%;object-fit:cover;border-radius:4px}
+.rp-photo span{font-size:12px;color:#4A5568}
+.rp-legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:#4A5568}
+.rp-legend span{display:flex;align-items:center;gap:6px}
+`;
+
+// ── Charts ─────────────────────────────────────────────────────────────────
+function rainChart(chart, W = 497) {
+  const H = 120, base = 100;
+  const max = Math.max(1, ...chart.map(c => Math.max(c.rain || 0, c.lta || 0)));
+  const sc = 92 / max;
+  const slot = W / Math.max(1, chart.length);
+  const bw = Math.min(20, slot / 2 - 6);
+  const parts = chart.map((c, i) => {
+    const cx = slot * i + slot / 2;
+    const ha = Math.max(c.rain ? 1 : 0, (c.rain || 0) * sc), hb = Math.max(c.lta ? 1 : 0, (c.lta || 0) * sc);
+    return `<rect x="${(cx - bw - 1).toFixed(1)}" y="${(base - ha).toFixed(1)}" width="${bw}" height="${ha.toFixed(1)}" fill="#1A2535"/>`
+      + `<rect x="${(cx + 1).toFixed(1)}" y="${(base - hb).toFixed(1)}" width="${bw}" height="${hb.toFixed(1)}" fill="#B8C9BE"/>`
+      + `<text x="${cx.toFixed(1)}" y="116">${c.label}</text>`
+      + (c.rain >= max * 0.25 ? `<text x="${(cx - bw / 2).toFixed(1)}" y="${(base - ha - 4).toFixed(1)}" fill="#1A2535">${Math.round(c.rain)}</text>` : '');
+  }).join('');
+  const label = chart.map(c => `${c.label} ${c.rain == null ? 'no data' : Math.round(c.rain)} vs ${c.lta == null ? 'no average' : Math.round(c.lta)}`).join(', ');
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly rainfall this season against long-term average: ${esc(label)}"><line x1="0" y1="${base}" x2="${W}" y2="${base}" stroke="#9AA5B4"/><g font-family="Inter, Arial, sans-serif" font-size="11" fill="#4A5568" text-anchor="middle">${parts}</g></svg>`;
+}
+
+function priceChart(ch, W = 497, H = 190) {
+  const x0 = 44, x1 = W - 51, y0 = 12, y1 = H - 34;
+  const pts = ch.series;
+  const vals = [...pts.map(p => p.v), ...ch.contracts.map(c => c.p), ch.avg, ch.budget].filter(v => v != null && !isNaN(v));
+  if (!vals.length) return '';
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const padv = Math.max(1, (hi - lo) * 0.12); lo -= padv; hi += padv;
+  const step = Math.pow(10, Math.floor(Math.log10((hi - lo) / 3)));
+  const tick = [1, 2, 5, 10].map(m => m * step).find(s => (hi - lo) / s <= 5) || step * 10;
+  const dates = [...pts.map(p => p.d), ...ch.contracts.map(c => c.d)].filter(Boolean).sort();
+  const d0 = new Date(dates[0] + 'T00:00:00').getTime(), d1 = Math.max(d0 + 864e5, new Date(dates[dates.length - 1] + 'T00:00:00').getTime());
+  const X = d => x0 + (x1 - x0) * (new Date(d + 'T00:00:00').getTime() - d0) / (d1 - d0);
+  const Y = v => y1 - (y1 - y0) * (v - lo) / (hi - lo);
+  const g = [];
+  for (let t = Math.ceil(lo / tick) * tick; t <= hi; t += tick) g.push(`<line x1="${x0}" y1="${Y(t).toFixed(1)}" x2="${x1}" y2="${Y(t).toFixed(1)}" stroke="#E4E2D9"/><text x="${x0 - 6}" y="${(Y(t) + 4).toFixed(1)}" text-anchor="end">$${Math.round(t)}</text>`);
+  const mStart = new Date(d0); mStart.setDate(1); mStart.setMonth(mStart.getMonth() + 1);
+  for (let m = new Date(mStart); m.getTime() <= d1; m.setMonth(m.getMonth() + 1)) {
+    const d = m.toISOString().slice(0, 10), x = X(d);
+    if (x < x0 + 30) continue;
+    g.push(`<line x1="${x.toFixed(1)}" y1="${y1}" x2="${x.toFixed(1)}" y2="${y1 + 4}" stroke="#9AA5B4"/><text x="${(x + 4).toFixed(1)}" y="${y1 + 18}">${m.toLocaleDateString('en-AU', { month: 'short' })}</text>`);
+  }
+  g.push(`<line x1="${x0}" y1="${y1}" x2="${x1}" y2="${y1}" stroke="#9AA5B4"/>`);
+  const halo = 'stroke="#FFFFFF" stroke-width="3" paint-order="stroke"';
+  // Put each line label where no contract dot sits on it: try the left end, right end, then along the line
+  const lbl = (v, dy, fill, text) => {
+    const w = text.length * 7.2 + 6, y = Y(v) + dy;
+    const clear = left => !ch.contracts.some(c => {
+      if (!c.d) return false;
+      const cx = X(c.d), cy = Y(c.p), r = 16;
+      return cx + r > left && cx - r < left + w && Math.abs(cy - (y - 4)) < r + 6;
+    }) && !(pts.length && pts.some(p => { const px = X(p.d); return px > left && px < left + w && Math.abs(Y(p.v) - (y - 4)) < 5; }) && false);
+    const spots = [x0 + 4, x1 - 4 - w, ...[0.25, 0.5, 0.75, 0.15, 0.6, 0.85].map(f => x0 + (x1 - x0 - w) * f)];
+    const left = spots.find(clear) ?? x0 + 4;
+    return `<text x="${left.toFixed(1)}" y="${y.toFixed(1)}" fill="${fill}" font-weight="600" ${halo}>${text}</text>`;
+  };
+  g.push(`<text x="${x0 + 4}" y="${y1 + 18}">${new Date(d0).toLocaleDateString('en-AU', { month: 'short' })}</text>`);
+  if (ch.avg) g.push(`<line x1="${x0}" y1="${Y(ch.avg).toFixed(1)}" x2="${x1}" y2="${Y(ch.avg).toFixed(1)}" stroke="#2F6B4F" stroke-width="1.5" stroke-dasharray="5 4"/>${lbl(ch.avg, -5, '#2F6B4F', `Our average $${Math.round(ch.avg)}`)}`);
+  if (ch.budget) g.push(`<line x1="${x0}" y1="${Y(ch.budget).toFixed(1)}" x2="${x1}" y2="${Y(ch.budget).toFixed(1)}" stroke="#7A3E9D" stroke-width="1.5" stroke-dasharray="1.5 3.5" stroke-linecap="round"/>${lbl(ch.budget, 14, '#7A3E9D', `Budget $${Math.round(ch.budget)}`)}`);
+  if (pts.length > 1) {
+    g.push(`<polyline points="${pts.map(p => `${X(p.d).toFixed(1)},${Y(p.v).toFixed(1)}`).join(' ')}" fill="none" stroke="#1A2535" stroke-width="1.6"/>`);
+    const last = pts[pts.length - 1];
+    g.push(`<circle cx="${X(last.d).toFixed(1)}" cy="${Y(last.v).toFixed(1)}" r="3" fill="#1A2535"/><text x="${(X(last.d) + 6).toFixed(1)}" y="${(Y(last.v) + 4).toFixed(1)}" fill="#1A2535" font-weight="600">$${Math.round(last.v)}</text>`);
+  }
+  ch.contracts.forEach(c => {
+    if (!c.d) return;
+    const r = 4 + Math.sqrt(c.q) / 6;
+    g.push(`<circle cx="${X(c.d).toFixed(1)}" cy="${Y(c.p).toFixed(1)}" r="${Math.min(14, r).toFixed(1)}" fill="#D4A24C" stroke="#5C3D0A" stroke-width="1.2"/><text x="${X(c.d).toFixed(1)}" y="${(Y(c.p) + Math.min(14, r) + 13).toFixed(1)}" text-anchor="middle" fill="#3D2806">${n0(c.q)} ${esc(ch.unit)}</text>`);
+  });
+  const aria = `${ch.commodity} daily market price with our ${ch.contracts.length} contracts${ch.avg ? `, average contract price ${Math.round(ch.avg)}` : ''}${ch.budget ? `, budget ${Math.round(ch.budget)}` : ''}`;
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}"><g font-family="Inter, Arial, sans-serif" font-size="11" fill="#4A5568">${g.join('')}</g></svg>`;
+}
+
+// ── Building blocks ────────────────────────────────────────────────────────
+const tile = (k, v, s = '', cls = '') => `<div class="rp-tile ${cls}"><span class="k">${k}</span><span class="v">${v}</span>${s ? `<span class="s">${s}</span>` : ''}</div>`;
+const on = (c, key) => c?.[key]?.include !== false;
+
+function changesTable(rows, month) {
+  if (!rows.length) return '';
+  const pm = monthShort(prevMonthOf(month));
+  const f = (v, r) => v == null ? '–' : r.u === '$' ? money(v) : `${r.dp ? n1(v) : n0(v)} ${r.u}`;
+  const d = r => r.a == null || r.b == null ? '–' : r.u === '$' ? signed(r.b - r.a, money) : signed(r.b - r.a, v => `${r.dp ? n1(v) : n0(v)} ${r.u}`);
+  return `<div style="display:flex;flex-direction:column;gap:6px"><span class="rp-label">What changed this month</span>
+<table class="rp-t tight"><thead><tr><th scope="col" style="width:46%">Measure</th><th scope="col" class="r" style="width:18%">${pm}</th><th scope="col" class="r" style="width:18%">${monthShort(month)}</th><th scope="col" class="r" style="width:18%">Change</th></tr></thead>
+<tbody>${rows.map(r => `<tr><th scope="row">${esc(r.k)}</th><td class="r">${f(r.a, r)}</td><td class="r">${f(r.b, r)}</td><td class="r"${r.flag ? ' style="font-weight:700"' : ''}>${d(r)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function prevMonthOf(m) { const [y, mm] = m.split('-').map(Number); return mm === 1 ? `${y - 1}-12` : `${y}-${String(mm - 1).padStart(2, '0')}`; }
+
+// ── Pages ──────────────────────────────────────────────────────────────────
+export function renderPages({ farm, month, content = {}, data, logo = '/assets/logo-dark.png' }) {
+  const c = content;
+  const M = monthLabel(month);
+  const loc = farm.settings?.locationLabel || farm.settings?.weather?.locationLabel || '';
+  const head = `<div class="rp-head"><img src="${logo}" alt="Customised Farm Management"><span>${esc(farm.name)} · ${M}</span></div>`;
+  const pages = [];
+  const page = (body, cover = false) => pages.push({ body, cover });
+  const cols = (l, r) => `<div class="rp-cols"><div class="rp-col">${l}</div><div class="rp-col">${r}</div></div>`;
+
+  // 1 · Summary
+  const cover = c.summary?.cover;
+  page(cols(`<img src="${logo}" alt="Customised Farm Management" style="width:140px;height:36px;object-fit:contain">
+<div style="display:flex;flex-direction:column;gap:6px;border-top:3px solid #1A2535;padding-top:14px">
+<span class="rp-label">Monthly report · ${M}</span>
+<h1 style="margin:0;font-family:'Space Grotesk',Arial,sans-serif;font-size:40px;line-height:1.05">${esc(farm.name)}</h1>
+<span style="font-size:14px;color:#4A5568">${[loc, `Season ${esc(data.season)}`, 'Prepared by CFM'].filter(Boolean).join(' · ')}</span>
+</div>
+${changesTable(data.changes, month)}
+<div style="display:flex;flex-direction:column;gap:10px"><h2 class="rp-h2" style="font-size:18px">Manager’s summary</h2>${para(c.summary?.text) || '<p class="rp-note">No summary written yet.</p>'}</div>`,
+    cover ? `<img src="${esc(cover.url)}" alt="${esc(cover.caption || 'Cover photo')}" style="width:100%;height:680px;object-fit:cover;border-radius:6px">` : `<div style="height:680px;border-radius:6px;background:#E3E8E1"></div>`), true);
+
+  // 2 · Season, weather & water
+  const w = data.weather;
+  const pct = (a, b) => a != null && b ? `${Math.round((a - b) / b * 100) > 0 ? '+' : ''}${Math.round((a - b) / b * 100)}%` : '–';
+  const left2 = `<h2 class="rp-h2">Season &amp; rainfall</h2>${para(c.season?.text)}
+<table class="rp-t"><thead><tr><th scope="col" style="width:28%">Rainfall (mm)</th><th scope="col" class="r" style="width:18%">This year</th><th scope="col" class="r" style="width:18%">Long-term avg</th><th scope="col" class="r" style="width:18%">Last year</th><th scope="col" class="r" style="width:18%">vs average</th></tr></thead>
+<tbody><tr><th scope="row">${monthShort(month)}</th><td class="r">${n0(w.month.rain)}</td><td class="r">${n0(w.month.lta)}</td><td class="r">${n0(w.month.last)}</td><td class="r">${pct(w.month.rain, w.month.lta)}</td></tr>
+<tr><th scope="row">Season to date (from 1 Jul)</th><td class="r">${n0(w.season.rain)}</td><td class="r">${n0(w.season.lta)}</td><td class="r">${n0(w.season.last)}</td><td class="r">${pct(w.season.rain, w.season.lta)}</td></tr></tbody></table>
+<figure style="margin:0;display:flex;flex-direction:column;gap:6px"><figcaption class="rp-note">Monthly rainfall this season (mm): this year (dark) against the long-term average (light)</figcaption>${rainChart(w.chart)}</figure>
+${w.hasObs ? `<h2 class="rp-h2 gap">Weather</h2><div class="rp-tiles">${tile('Rain days', n0(w.rainDays))}${tile('Avg max', w.tmax != null ? `${n1(w.tmax)}°C` : '–', w.tmaxLta != null ? `${signed(w.tmax - w.tmaxLta, n1)}° on average` : '')}${tile('Avg min', w.tmin != null ? `${n1(w.tmin)}°C` : '–', w.tminLta != null ? `${signed(w.tmin - w.tminLta, n1)}° on average` : '')}${tile('Days over 38°C', n0(w.hotDays))}</div>` : ''}`;
+  const o = c.outlook || {};
+  const obar = (label, p, note) => p === '' || p == null ? '' : `<div class="rp-obar"><div class="row"><span>${label}</span><b>${Math.round(p)}% chance above median</b></div><div class="bar"><div style="width:${Math.max(0, Math.min(100, p))}%"></div></div>${note ? `<span class="rp-sub">${esc(note)}</span>` : ''}</div>`;
+  const outlook = on(c, 'outlook') && (o.rain !== undefined && o.rain !== '') ? `<h2 class="rp-h2">Seasonal outlook${o.period ? ` · ${esc(o.period)}` : ''}</h2>${para(o.text)}${obar('Rainfall', o.rain)}${obar('Maximum temperature', o.tmax)}${obar('Minimum temperature', o.tmin)}<p class="rp-note">Source: Bureau of Meteorology long-range forecast${o.issued ? `, issued ${esc(o.issued)}` : ''}.</p>` : '';
+  const wa = data.water;
+  const water = on(c, 'water') && wa.has ? `<h2 class="rp-h2${outlook ? ' gap' : ''}">Water</h2>${para(c.water?.text)}<div class="rp-tiles">${tile('Licence', wa.licence ? `${n0(wa.licence)} ML` : '–', `water year ${wa.waterYear}`)}${tile('Used to date', `${n0(wa.used)} ML`, wa.licence ? `${Math.round(wa.used / wa.licence * 100)}% of licence` : '')}${tile('Remaining', wa.licence ? `${n0(wa.licence - wa.used)} ML` : '–')}${tile(`Used in ${monthShort(month)}`, `${n0(wa.usedMonth)} ML`)}</div>
+${wa.bores.length ? `<table class="rp-t"><thead><tr><th scope="col" style="width:34%">Bore</th><th scope="col" class="r" style="width:22%">Meter ${fmtDate(monthEndOf(prevMonthOf(month)))}</th><th scope="col" class="r" style="width:22%">Meter ${fmtDate(monthEndOf(month))}</th><th scope="col" class="r" style="width:22%">Used (ML)</th></tr></thead><tbody>${wa.bores.map(b => `<tr><th scope="row">${esc(b.name)}</th><td class="r">${n0(b.start)}</td><td class="r">${n0(b.end)}</td><td class="r">${n0(b.used)}</td></tr>`).join('')}</tbody><tfoot><tr><th scope="row">${monthShort(month)}</th><td><br></td><td><br></td><td class="r">${n0(wa.bores.reduce((t, b) => t + b.used, 0))}</td></tr></tfoot></table>` : ''}` : '';
+  if (on(c, 'season') || outlook || water) page(cols(on(c, 'season') ? left2 : '', outlook + water));
+
+  // 3 · Cropping
+  const crops = data.crops;
+  const picks = c.cropping?.fieldNotes || [];
+  const notes = data.fieldNotes.filter(n => picks.includes(n.id)).slice(0, 3);
+  const agroPicks = c.cropping?.agronomist || [];
+  const agro = data.agronomist.filter(a => agroPicks.includes(a.id));
+  const cropTbl = crops.length ? `<table class="rp-t"><thead><tr><th scope="col" style="width:22%">Season ${esc(data.season)}</th><th scope="col" class="r" style="width:13%">Budget ha</th><th scope="col" class="r" style="width:13%">Planted ha</th><th scope="col" class="r" style="width:13%">Budget yield</th><th scope="col" class="r" style="width:13%">Reforecast</th><th scope="col" class="r" style="width:13%">Budget prod</th><th scope="col" class="r" style="width:13%">Est. prod</th></tr></thead>
+<tbody>${crops.slice(0, 8).map(r => `<tr><th scope="row">${esc(r.crop)}</th><td class="r">${n0(r.budgetHa)}</td><td class="r">${n0(r.plantedHa)}</td><td class="r">${r.budgetYield != null ? `${n1(r.budgetYield)} ${r.unit}/ha` : '–'}</td><td class="r"${r.reforecastChanged ? ' style="font-weight:700"' : ''}>${r.reYield != null ? `${n1(r.reYield)} ${r.unit}/ha${r.reforecastChanged ? (r.reYield < r.budgetYield ? ' ▼' : ' ▲') : ''}` : '–'}</td><td class="r">${r.budgetProd != null ? `${n0(r.budgetProd)} ${r.unit}` : '–'}</td><td class="r"${r.reforecastChanged ? ' style="font-weight:700"' : ''}>${r.estProd != null ? `${n0(r.estProd)} ${r.unit}` : '–'}</td></tr>`).join('')}</tbody></table>` : '<p class="rp-note">No crops in this season’s crop plan.</p>';
+  const notesBlock = notes.length ? `<div style="display:flex;flex-direction:column;gap:8px"><span class="rp-label">From the field</span><div style="display:flex;flex-direction:column;gap:10px">${notes.map(n => `<div class="rp-quote"><span>“${esc(n.text)}”</span><span>${esc(n.who)}, ${esc(n.where)}${n.crop ? ' ' + esc(n.crop.toLowerCase()) : ''}, ${fmtDate(n.date)}</span></div>`).join('')}</div></div>` : '';
+  const agroBlock = agro.length || c.cropping?.agronomistSummary ? `<div class="rp-agro"><span class="rp-label">From the agronomist</span>${c.cropping?.agronomistSummary ? para(c.cropping.agronomistSummary).replace(/rp-p/g, 't') : agro.map(a => `<span class="t">${esc(a.text)}</span>`).join('')}${agro.length ? `<span class="w">${esc([...new Set(agro.map(a => a.who))].join('; '))}, visits on ${agro.map(a => fmtDate(a.date)).join(' and ')}</span>` : ''}</div>` : '';
+  const y = c.yield || {};
+  const yieldBlock = on(c, 'yield') && y.image ? `<h2 class="rp-h2 gap">Yield zones</h2>${para(y.text)}<figure style="margin:0;display:flex;flex-direction:column;gap:6px">${y.caption ? `<figcaption class="rp-note">${esc(y.caption)}</figcaption>` : ''}<img src="${esc(y.image)}" alt="${esc(y.caption || 'Yield zone map')}" style="width:100%;max-height:300px;object-fit:contain;border-radius:4px"></figure>` : '';
+  if (on(c, 'cropping')) page(cols(`<h2 class="rp-h2">Cropping</h2>${para(c.cropping?.text)}${cropTbl}${notesBlock}`, agroBlock + yieldBlock));
+
+  // 4 · Inputs, livestock & WHS
+  const inp = data.inputs;
+  const totals = inp.reduce((t, i) => ({ u: t.u + i.usedV, o: t.o + i.onHandV }), { u: 0, o: 0 });
+  const inputsBlock = on(c, 'inputs') && inp.length ? `<h2 class="rp-h2">Inputs: used and on hand</h2>${para(c.inputs?.text)}
+<div class="rp-tiles" style="grid-template-columns:repeat(2,minmax(0,1fr))">${tile('What have we used?', money(totals.u), 'season to date, at average cost', 'dark')}${tile('What do we have?', money(totals.o), `on hand at ${fmtDate(monthEndOf(month))}`, 'green')}</div>
+<table class="rp-t"><thead><tr><th scope="col" style="width:30%">Input</th><th scope="col" class="r" style="width:35%">Used to date</th><th scope="col" class="r" style="width:35%">On hand</th></tr></thead>
+<tbody>${inp.map(i => `<tr><th scope="row">${i.label}</th><td class="r">${money(i.usedV)}${i.used != null ? `<div class="rp-sub">${n0(i.used)} ${esc(i.unit)}</div>` : ''}</td><td class="r">${money(i.onHandV)}${i.onHand != null ? `<div class="rp-sub">${n0(i.onHand)} ${esc(i.unit)}</div>` : ''}</td></tr>`).join('')}</tbody>
+<tfoot><tr><th scope="row">Total</th><td class="r">${money(totals.u)}</td><td class="r">${money(totals.o)}</td></tr></tfoot></table>
+<p class="rp-note">From the stocktake ledger, valued at average cost. Still to use and still to buy follow once input plans are in the system.</p>` : '';
+  const L = data.livestock;
+  const liveBlock = on(c, 'livestock') && L ? `<h2 class="rp-h2">Livestock</h2>${para(c.livestock?.text)}
+<table class="rp-t"><thead><tr><th scope="col" style="width:22%">Head, ${monthShort(month)}</th><th scope="col" class="r">Opening</th><th scope="col" class="r">Births</th><th scope="col" class="r">Purchases</th><th scope="col" class="r">Sales</th><th scope="col" class="r">Deaths</th>${L.hasTransfers ? '<th scope="col" class="r">Transfers</th>' : ''}<th scope="col" class="r">Closing</th></tr></thead>
+<tbody>${L.rows.map(r => `<tr><th scope="row">${esc(r.cls)}</th>${['opening', 'births', 'purchases', 'sales', 'deaths', ...(L.hasTransfers ? ['transfers'] : []), 'closing'].map(k => `<td class="r">${r[k] ? n0(r[k]) : (k === 'opening' || k === 'closing' ? '0' : '–')}</td>`).join('')}</tr>`).join('')}</tbody>
+<tfoot><tr><th scope="row">Total</th>${['opening', 'births', 'purchases', 'sales', 'deaths', ...(L.hasTransfers ? ['transfers'] : []), 'closing'].map(k => `<td class="r">${n0(L.total[k])}</td>`).join('')}</tr></tfoot></table>` : '';
+  const W = c.whs || {};
+  const whsBlock = on(c, 'whs') && (W.text || W.lti !== undefined) ? `<h2 class="rp-h2${liveBlock ? ' gap' : ''}">Work health &amp; safety</h2><div class="rp-tiles">${tile('Lost-time injuries', W.lti ?? '–')}${tile('Near misses', W.near ?? '–')}${tile('Inductions', W.inductions ?? '–')}${tile('Training sessions', W.training ?? '–')}</div>${para(W.text)}` : '';
+  if (inputsBlock || liveBlock || whsBlock) page(cols(inputsBlock, liveBlock + whsBlock));
+
+  // 5 · Marketing
+  const mk = data.marketing;
+  if (on(c, 'marketing') && mk.rows.length) {
+    const tbl = `<table class="rp-t"><thead><tr><th scope="col" style="width:20%">Commodity</th><th scope="col" class="r" style="width:16%">Est. production</th><th scope="col" class="r" style="width:16%">Contracted</th><th scope="col" class="r" style="width:12%">% contracted</th><th scope="col" class="r" style="width:18%">Avg contract price</th><th scope="col" class="r" style="width:18%">Uncontracted</th></tr></thead>
+<tbody>${mk.rows.map(r => `<tr><th scope="row">${esc(r.commodity)}</th><td class="r">${r.est != null ? `${n0(r.est)} ${esc(r.unit)}` : '–'}</td><td class="r">${n0(r.contracted)} ${esc(r.unit)}</td><td class="r">${r.pct != null ? Math.round(r.pct * 100) + '%' : '–'}</td><td class="r">${r.avg != null ? `$${n0(r.avg)}/${esc(r.unit)}` : '–'}</td><td class="r">${r.uncontracted != null ? `${n0(r.uncontracted)} ${esc(r.unit)}` : '–'}</td></tr>`).join('')}</tbody></table>`;
+    const charts = mk.charts.filter(ch => ch.series.length || ch.contracts.length);
+    const chartsHtml = charts.length ? `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px">${charts.map(ch => `<figure style="margin:0;display:flex;flex-direction:column;gap:4px"><figcaption style="font-size:13px;font-weight:600">${esc(ch.commodity)}: daily price ($/${esc(ch.unit)}), our contracts${ch.budget ? ' and budget' : ''}</figcaption>${priceChart(ch)}</figure>`).join('')}</div>
+<div class="rp-legend"><span><span style="width:16px;height:2px;background:#1A2535"></span>Daily market price</span><span><span style="width:10px;height:10px;border-radius:50%;background:#D4A24C;border:1px solid #5C3D0A"></span>Our contracts, sized by volume</span><span><span style="width:16px;border-top:2px dashed #2F6B4F"></span>Our average contract price</span><span><span style="width:16px;border-top:2px dotted #7A3E9D"></span>Budget price</span></div>` : '';
+    page(`<h2 class="rp-h2">Marketing</h2>${c.marketing?.text ? `<div style="max-width:900px">${para(c.marketing.text)}</div>` : ''}${tbl}${chartsHtml}<p class="rp-note">Contracts from the Outputs module; budget prices from the Management Report; daily prices from the system’s price feeds${charts.some(ch => ch.region) ? ` (${esc([...new Set(charts.map(ch => ch.region).filter(Boolean))].join(', '))})` : ''}; production estimates from the cropping reforecast.</p>`);
+  }
+
+  // 6 · Other updates & photos
+  const photos = (c.photos?.items || []).filter(p => p.url);
+  const other = on(c, 'other') && (c.other?.text || c.other?.next) ? `<h2 class="rp-h2">Other updates</h2>${para(c.other?.text)}${c.other?.next ? `<h2 class="rp-h2 gap">Coming up next month</h2>${para(c.other.next)}` : ''}` : '';
+  const ph = photos.slice(0, 4);
+  const photoH = ph.length <= 2 ? 250 : 150;
+  const photoBlock = ph.length ? `<h2 class="rp-h2">Photos</h2><div style="display:grid;grid-template-columns:${ph.length <= 2 ? '1fr' : 'repeat(2,minmax(0,1fr))'};gap:14px">${ph.map(p => `<div class="rp-photo"><img src="${esc(p.url)}" alt="${esc(p.caption || 'Photo')}" style="height:${photoH}px">${p.caption ? `<span>${esc(p.caption)}</span>` : ''}</div>`).join('')}</div>` : '';
+  if (other || photoBlock) page(cols(other, photoBlock));
+
+  const total = pages.length;
+  return pages.map((p, i) => `<section class="rp-page" data-page="${i + 1}">${p.cover ? '' : head}${p.body}<div class="rp-foot"><span>${esc(farm.name)} · Monthly report · ${M}</span><span>Page ${i + 1} of ${total}</span></div></section>`);
+}
+function monthEndOf(m) { const [y, mm] = m.split('-').map(Number); return `${y}-${String(mm).padStart(2, '0')}-${String(new Date(Date.UTC(y, mm, 0)).getUTCDate()).padStart(2, '0')}`; }
+
+// Full standalone document for printing to PDF
+export function printDocument(pagesHtml, title) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>@page{size:A4 landscape;margin:0}html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+${PAGE_CSS}
+.rp-page{width:297mm;height:210mm;page-break-after:always;break-after:page}
+.rp-page:last-child{page-break-after:auto;break-after:auto}</style></head><body>${pagesHtml.join('')}</body></html>`;
+}

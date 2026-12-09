@@ -1,0 +1,360 @@
+// modules/monthly-report/report-data.js
+// Builds the system figures for one farm-month of the Monthly Report.
+// Everything is read live; nothing is cached. buildReportData(farm, season, month)
+// returns a plain object that the page renderer draws and that is frozen into
+// monthly_reports.snapshot when the report is finalised.
+//
+// month = 'YYYY-MM'. Season = 'YYYY-YY' running Jul–Jun.
+
+import { dbSelect } from '../../js/supabase-client.js?v=1794969436166';
+
+const num = v => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
+const norm = s => String(s || '').trim().toLowerCase();
+const pad = n => String(n).padStart(2, '0');
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+export const monthLabel = m => { const [y, mm] = m.split('-').map(Number); return `${['January','February','March','April','May','June','July','August','September','October','November','December'][mm - 1]} ${y}`; };
+export const monthShort = m => MONTHS[parseInt(m.slice(5, 7)) - 1];
+
+export function monthEnd(m) {
+  const [y, mm] = m.split('-').map(Number);
+  return `${y}-${pad(mm)}-${pad(new Date(Date.UTC(y, mm, 0)).getUTCDate())}`;
+}
+export function prevMonth(m) {
+  const [y, mm] = m.split('-').map(Number);
+  return mm === 1 ? `${y - 1}-12` : `${y}-${pad(mm - 1)}`;
+}
+export function seasonStart(season) { return `${parseInt(season.slice(0, 4))}-07-01`; }
+export function seasonMonths(season) {
+  const y = parseInt(season.slice(0, 4));
+  return [7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6].map(m => `${m >= 7 ? y : y + 1}-${pad(m)}`);
+}
+const daysIn = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).getUTCDate();
+
+// ── Fetch everything once ──────────────────────────────────────────────────
+async function fetchAll(farm, season, month) {
+  const fid = farm.id;
+  const sStart = seasonStart(season);
+  const mEnd = monthEnd(month);
+  const y0 = parseInt(season.slice(0, 4));
+  const lastYearStart = `${y0 - 1}-07-01`;
+  const station = farm.settings?.weather?.bomStationId || fid;
+  const safe = p => p.catch(e => { console.warn('[monthly-report]', e.message); return []; });
+  const [
+    planEntries, plantSessions, mgmtIncome, mgmtTypes, contracts, invoices,
+    obs, overrides, averages, extractionSites, meterReads, waterAccounts, waterUsage,
+    stockItems, stockMoves, deliveryCosts, agroReports, commodities,
+  ] = await Promise.all([
+    safe(dbSelect('crop_plan_entries', `farm_id=eq.${fid}&select=*`)),
+    safe(dbSelect('planting_sessions', `farm_id=eq.${fid}&select=id,season_label,field_name,sub_block,commodity,variety,notes,closing_notes,status,created_at,updated_at,operator_default`)),
+    safe(dbSelect('mgmt_income', `farm_id=eq.${fid}&season=eq.${season}&select=*`)),
+    safe(dbSelect('mgmt_crop_types', `farm_id=eq.${fid}&season=eq.${season}&select=*`)),
+    safe(dbSelect('forward_contracts', `farm_id=eq.${fid}&select=*`)),
+    safe(dbSelect('invoices', `farm_id=eq.${fid}&invoice_date=gte.${sStart}&invoice_date=lte.${mEnd}&select=*`)),
+    safe(dbSelect('weather_observations', `farm_id=eq.${fid}&station_id=eq.${station}&obs_date=gte.${lastYearStart}&obs_date=lte.${mEnd}&order=obs_date.asc&limit=800`)),
+    safe(dbSelect('weather_monthly_overrides', `farm_id=eq.${fid}&year=gte.${y0 - 1}&year=lte.${y0 + 1}`)),
+    safe(dbSelect('weather_station_averages', `station_id=eq.${station}&order=month.asc`)),
+    safe(dbSelect('extraction_sites', `farm_id=eq.${fid}&select=*&order=name.asc`)),
+    safe(dbSelect('meter_reads', `farm_id=eq.${fid}&select=*&order=read_date.asc`)),
+    safe(dbSelect('water_accounts', `farm_id=eq.${fid}&select=*`)),
+    safe(dbSelect('water_usage', `farm_id=eq.${fid}&select=*`)),
+    safe(dbSelect('stock_items', `farm_id=eq.${fid}&select=*`)),
+    safe(dbSelect('stock_movements', `farm_id=eq.${fid}&occurred_on=lte.${mEnd}&select=id,item_id,movement_type,signed_qty,qty,unit,occurred_on,reason_code,source_ref,attributes`)),
+    safe(dbSelect('delivery_costs', `farm_id=eq.${fid}&select=movement_id,unit_cost`)),
+    safe(dbSelect('agronomy_reports', `farm_id=eq.${fid}&report_date=gte.${month}-01&report_date=lte.${mEnd}&order=report_date.asc`)),
+    safe(dbSelect('commodities', 'select=id,name')),
+  ]);
+  let rows = [];
+  const sesInSeason = plantSessions.filter(s => (s.season_label || '').includes(season));
+  for (let i = 0; i < sesInSeason.length; i += 60) {
+    const ids = sesInSeason.slice(i, i + 60).map(s => s.id).join(',');
+    rows.push(...await safe(dbSelect('planting_rows', `session_id=in.(${ids})&select=session_id,row_date,hectares,operator,notes`)));
+  }
+  let prices = [];
+  const contractComms = [...new Set(contracts.filter(c => c.crop_year === season).map(c => norm(c.commodity)))];
+  const commIds = commodities.filter(c => contractComms.includes(norm(c.name))).map(c => c.id);
+  if (commIds.length) {
+    prices = await safe(dbSelect('market_prices', `commodity_id=in.(${commIds.join(',')})&price_date=gte.${sStart}&price_date=lte.${mEnd}&select=commodity_id,region,price_per_unit,price_date,unit&order=price_date.asc&limit=5000`));
+  }
+  return { planEntries, sessions: sesInSeason, rows, mgmtIncome, mgmtTypes, contracts, invoices, obs, overrides, averages,
+    extractionSites, meterReads, waterAccounts, waterUsage, stockItems, stockMoves, deliveryCosts, agroReports, commodities, prices };
+}
+
+// ── Weather ────────────────────────────────────────────────────────────────
+function rainForMonth(D, m) {
+  const [y, mm] = m.split('-').map(Number);
+  const ov = D.overrides.find(o => +o.year === y && +o.month === mm && o.rainfall_mm != null);
+  if (ov) return num(ov.rainfall_mm);
+  const days = D.obs.filter(o => o.obs_date?.startsWith(m));
+  return days.length ? days.reduce((t, o) => t + num(o.rainfall_mm), 0) : null;
+}
+function weather(D, season, month) {
+  const avg = mm => D.averages.find(a => +a.month === mm) || null;
+  const months = seasonMonths(season);
+  const upto = months.slice(0, months.indexOf(month) + 1);
+  const mm = +month.slice(5, 7);
+  const ly = `${+month.slice(0, 4) - 1}-${month.slice(5, 7)}`;
+  const chart = upto.map(m => ({ label: monthShort(m), rain: rainForMonth(D, m), lta: avg(+m.slice(5, 7)) ? num(avg(+m.slice(5, 7)).avg_rainfall_mm) : null }));
+  const sum = (arr, k) => arr.some(x => x[k] != null) ? arr.reduce((t, x) => t + (x[k] || 0), 0) : null;
+  const lyUpto = upto.map(m => `${+m.slice(0, 4) - 1}-${m.slice(5, 7)}`);
+  const lySeason = lyUpto.map(m => rainForMonth(D, m));
+  const days = D.obs.filter(o => o.obs_date?.startsWith(month));
+  const avgOf = k => { const v = days.filter(d => d[k] != null).map(d => num(d[k])); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  const a = avg(mm);
+  return {
+    month: { rain: rainForMonth(D, month), lta: a ? num(a.avg_rainfall_mm) : null, last: rainForMonth(D, ly) },
+    season: { rain: sum(chart, 'rain'), lta: sum(chart, 'lta'), last: lySeason.some(v => v != null) ? lySeason.reduce((t, v) => t + (v || 0), 0) : null },
+    chart,
+    rainDays: days.length ? days.filter(d => num(d.rainfall_mm) >= 1).length : null,
+    tmax: avgOf('temp_max'), tmin: avgOf('temp_min'),
+    tmaxLta: a?.avg_temp_max != null ? num(a.avg_temp_max) : null,
+    tminLta: a?.avg_temp_min != null ? num(a.avg_temp_min) : null,
+    hotDays: days.length ? days.filter(d => num(d.temp_max) > 38).length : null,
+    hasObs: days.length > 0,
+  };
+}
+
+// ── Water ──────────────────────────────────────────────────────────────────
+function water(D, month) {
+  const y = +month.slice(0, 4), mm = +month.slice(5, 7);
+  const wy0 = mm >= 7 ? y : y - 1;
+  const wyLabel = `${wy0}-${String(wy0 + 1).slice(2)}`;
+  const wyStart = `${wy0}-07-01`, mEnd = monthEnd(month), mStart = `${month}-01`;
+  const accounts = D.waterAccounts.filter(a => a.water_year === wyLabel);
+  const licence = accounts.length ? accounts.reduce((t, a) => t + num(a.opening_allocation_ml), 0)
+    : D.extractionSites.reduce((t, s) => t + num(s.extraction_limit_ml_year), 0);
+  const inRange = (d, a, b) => d && d >= a && d <= b;
+  const useReads = D.meterReads.length > 0;
+  const usedTo = end => useReads
+    ? D.meterReads.filter(r => inRange(r.read_date, wyStart, end)).reduce((t, r) => t + num(r.volume_since_last), 0)
+    : D.waterUsage.filter(u => inRange(u.usage_date, wyStart, end)).reduce((t, u) => t + num(u.ml_used), 0);
+  const used = usedTo(mEnd);
+  const pmEnd = monthEnd(prevMonth(month));
+  const usedPrev = pmEnd >= wyStart ? usedTo(pmEnd) : 0;
+  const lastReadBy = (site, d) => D.meterReads.filter(r => r.site_id === site.id && r.read_date <= d).pop();
+  const bores = D.extractionSites.map(s => ({
+    name: s.name,
+    start: lastReadBy(s, pmEnd)?.reading ?? null,
+    end: lastReadBy(s, mEnd)?.reading ?? null,
+    used: D.meterReads.filter(r => r.site_id === s.id && inRange(r.read_date, mStart, mEnd)).reduce((t, r) => t + num(r.volume_since_last), 0),
+  }));
+  return { waterYear: wyLabel, licence: licence || null, used, usedMonth: used - usedPrev, bores, has: !!(licence || used || bores.length) };
+}
+
+// ── Cropping ───────────────────────────────────────────────────────────────
+function plantedBy(D, end) {
+  const out = {};
+  D.rows.filter(r => r.row_date && r.row_date <= end).forEach(r => {
+    const s = D.sessions.find(x => x.id === r.session_id);
+    if (!s) return;
+    const k = norm(s.commodity);
+    out[k] = (out[k] || 0) + num(r.hectares);
+  });
+  return out;
+}
+function cropping(D, season, month, reforecasts = {}) {
+  const ents = D.planEntries.filter(e => (e.season_label || '').includes(season));
+  const planted = plantedBy(D, monthEnd(month));
+  const byCrop = {};
+  ents.forEach(e => {
+    if (!e.commodity || norm(e.commodity) === 'fallow') return;
+    const k = norm(e.commodity);
+    const c = byCrop[k] ||= { crop: e.commodity, planHa: 0, outHa: 0, yieldTarget: [] };
+    c.planHa += num(e.planned_ha);
+    c.outHa += num(e.area_loss_ha);
+    if (e.yield_target_t_ha) c.yieldTarget.push(num(e.yield_target_t_ha));
+  });
+  return Object.values(byCrop).sort((a, b) => b.planHa - a.planHa).map(c => {
+    const mt = D.mgmtTypes.find(t => norm(t.crop_type) === norm(c.crop));
+    const parent = mt && D.mgmtIncome.find(i => i.id === mt.income_id);
+    const unit = parent?.unit === 'bales' ? 'b' : (parent?.unit || 't');
+    const budgetHa = mt?.area_ha ? num(mt.area_ha) : c.planHa;
+    const budgetYield = mt?.budget_yield ? num(mt.budget_yield) : (c.yieldTarget.length ? c.yieldTarget.reduce((a, b) => a + b, 0) / c.yieldTarget.length : null);
+    const refc = reforecasts[norm(c.crop)];
+    const reYield = refc != null && refc !== '' ? num(refc) : budgetYield;
+    const plantedHa = planted[norm(c.crop)] || 0;
+    const estHa = Math.max(0, Math.max(c.planHa, plantedHa) - c.outHa);
+    return {
+      crop: c.crop, commodity: parent?.name || c.crop, unit, budgetHa, plantedHa, outHa: c.outHa,
+      budgetYield, reYield, reforecastChanged: refc != null && refc !== '' && budgetYield != null && num(refc) !== budgetYield,
+      budgetProd: budgetYield != null ? budgetHa * budgetYield : null,
+      estProd: reYield != null ? estHa * reYield : null,
+    };
+  });
+}
+
+// ── Notes from the field and agronomist ────────────────────────────────────
+function fieldNotes(D, month) {
+  const mStart = `${month}-01`, mEnd = monthEnd(month);
+  const inM = d => d && d >= mStart && d <= mEnd;
+  const out = [];
+  D.sessions.forEach(s => {
+    const sRows = D.rows.filter(r => r.session_id === s.id).sort((a, b) => (a.row_date || '').localeCompare(b.row_date || ''));
+    const first = sRows[0]?.row_date || (s.created_at || '').slice(0, 10);
+    const last = sRows[sRows.length - 1]?.row_date || (s.updated_at || '').slice(0, 10);
+    const where = `${s.field_name}${s.sub_block ? ' · ' + s.sub_block : ''}`;
+    const who = s.operator_default || 'Planting operator';
+    if (s.notes && inM(first)) out.push({ id: `s-${s.id}`, date: first, where, crop: s.commodity, who, kind: 'Session opened', text: s.notes });
+    sRows.filter(r => r.notes && inM(r.row_date)).forEach((r, i) => out.push({ id: `r-${s.id}-${r.row_date}-${i}`, date: r.row_date, where, crop: s.commodity, who: r.operator || who, kind: `Daily entry · ${Math.round(num(r.hectares))} ha`, text: r.notes }));
+    if (s.closing_notes && s.status === 'closed' && inM(last)) {
+      const ha = sRows.reduce((t, r) => t + num(r.hectares), 0);
+      out.push({ id: `c-${s.id}`, date: last, where, crop: s.commodity, who, kind: `Session closed · ${Math.round(ha)} ha`, text: s.closing_notes });
+    }
+  });
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+function agronomist(D) {
+  return D.agroReports.map(r => ({
+    id: r.id, date: r.report_date, who: [r.agronomist_name, r.agronomist_company].filter(Boolean).join(', '),
+    text: r.notes || '',
+  }));
+}
+
+// ── Inputs (stock ledger) ──────────────────────────────────────────────────
+const INPUT_CATS = [['seed', 'Seed'], ['fertiliser', 'Fertiliser'], ['chemical', 'Chemical'], ['fuel', 'Fuel']];
+function inputs(D, season, month) {
+  const sStart = seasonStart(season), mEnd = monthEnd(month), pmEnd = monthEnd(prevMonth(month));
+  const costByMove = Object.fromEntries(D.deliveryCosts.map(c => [c.movement_id, num(c.unit_cost)]));
+  return INPUT_CATS.map(([cat, label]) => {
+    const items = D.stockItems.filter(i => i.category === cat);
+    if (!items.length) return null;
+    let used = 0, usedV = 0, onHand = 0, onHandV = 0, onHandPrev = 0, onHandPrevV = 0;
+    const units = new Set();
+    items.forEach(it => {
+      const mv = D.stockMoves.filter(m => m.item_id === it.id);
+      if (!mv.length) return;
+      const attrs = typeof it.attributes === 'string' ? JSON.parse(it.attributes || '{}') : (it.attributes || {});
+      // Average cost: opening cost and delivered costs, weighted by quantity
+      let q = 0, v = 0;
+      mv.forEach(m => {
+        const inQty = num(m.signed_qty);
+        if (m.reason_code === 'opening_balance' && inQty > 0 && attrs.opening_unit_cost) { q += inQty; v += inQty * num(attrs.opening_unit_cost); }
+        if (m.movement_type === 'delivery' && costByMove[m.id] != null) { q += inQty; v += inQty * costByMove[m.id]; }
+      });
+      const avgCost = q ? v / q : null;
+      const bal = end => mv.filter(m => m.occurred_on <= end).reduce((t, m) => t + num(m.signed_qty), 0);
+      const u = -mv.filter(m => m.movement_type === 'usage' && m.occurred_on >= sStart && m.occurred_on <= mEnd).reduce((t, m) => t + num(m.signed_qty), 0);
+      const oh = Math.max(0, bal(mEnd)), ohp = Math.max(0, bal(pmEnd));
+      used += u; onHand += oh; onHandPrev += ohp;
+      if (avgCost != null) { usedV += u * avgCost; onHandV += oh * avgCost; onHandPrevV += ohp * avgCost; }
+      units.add(it.unit || mv[0]?.unit || '');
+    });
+    const unit = units.size === 1 ? [...units][0] : null;
+    return { cat, label, used: unit ? used : null, onHand: unit ? onHand : null, unit, usedV, onHandV, onHandPrevV };
+  }).filter(Boolean);
+}
+
+// ── Livestock ──────────────────────────────────────────────────────────────
+function livestock(D, month) {
+  const items = D.stockItems.filter(i => i.category === 'livestock');
+  if (!items.length) return null;
+  const mStart = `${month}-01`, mEnd = monthEnd(month);
+  const cls = it => {
+    const a = typeof it.attributes === 'string' ? JSON.parse(it.attributes || '{}') : (it.attributes || {});
+    const c = a.class || it.name || 'Other';
+    return c.charAt(0).toUpperCase() + c.slice(1);
+  };
+  const rows = {};
+  items.forEach(it => {
+    const k = cls(it);
+    const r = rows[k] ||= { cls: k, opening: 0, births: 0, purchases: 0, sales: 0, deaths: 0, transfers: 0, closing: 0 };
+    D.stockMoves.filter(m => m.item_id === it.id).forEach(m => {
+      const q = num(m.signed_qty);
+      if (m.occurred_on < mStart) { r.opening += q; return; }
+      if (m.occurred_on > mEnd) return;
+      const t = m.movement_type;
+      if (t === 'natural_increase') r.births += q;
+      else if (t === 'purchase') r.purchases += q;
+      else if (t === 'sale') r.sales -= q;
+      else if (t === 'death') r.deaths -= q;
+      else r.transfers += q;   // transfers, reclass, adjustments
+    });
+    r.closing = r.opening + r.births + r.purchases - r.sales - r.deaths + r.transfers;
+  });
+  const list = Object.values(rows).filter(r => r.opening || r.closing || r.sales || r.births);
+  const total = list.reduce((t, r) => { Object.keys(t).forEach(k => k !== 'cls' && (t[k] += r[k])); return t; }, { cls: 'Total', opening: 0, births: 0, purchases: 0, sales: 0, deaths: 0, transfers: 0, closing: 0 });
+  return { rows: list, total, hasTransfers: list.some(r => r.transfers) };
+}
+
+// ── Marketing ──────────────────────────────────────────────────────────────
+function marketing(D, farm, season, month, crops) {
+  const mEnd = monthEnd(month);
+  const cons = D.contracts.filter(c => c.crop_year === season && (c.contract_date || c.created_at || '').slice(0, 10) <= mEnd);
+  const comms = [...new Set([...cons.map(c => c.commodity), ...D.mgmtIncome.filter(i => i.section === 'farming').map(i => i.name)])].filter(Boolean);
+  const rows = comms.map(name => {
+    const k = norm(name);
+    const cs = cons.filter(c => norm(c.commodity) === k);
+    const qty = cs.reduce((t, c) => t + num(c.quantity), 0);
+    const val = cs.reduce((t, c) => t + num(c.quantity) * num(c.price_per_unit), 0);
+    const est = crops.filter(c => norm(c.commodity) === k || norm(c.crop) === k).reduce((t, c) => t + (c.estProd || 0), 0);
+    const inc = D.mgmtIncome.find(i => i.section === 'farming' && norm(i.name) === k);
+    const unit = cs[0]?.unit || (inc?.unit === 'bales' ? 'b' : inc?.unit) || '';
+    return { commodity: name, unit, est: est || null, contracted: qty, pct: est ? qty / est : null, avg: qty ? val / qty : null, uncontracted: est ? Math.max(0, est - qty) : null, budget: inc?.budget_price != null ? num(inc.budget_price) : null, contracts: cs };
+  }).filter(r => r.contracted || r.est);
+  const contractedPrev = cons.filter(c => (c.contract_date || c.created_at || '').slice(0, 10) <= monthEnd(prevMonth(month)));
+  // Daily price series per contracted commodity
+  const charts = rows.filter(r => r.contracts.length).slice(0, 2).map(r => {
+    const comm = D.commodities.find(c => norm(c.name) === norm(r.commodity));
+    let ps = comm ? D.prices.filter(p => p.commodity_id === comm.id) : [];
+    const cottonRegion = farm.settings?.cottonRegion;
+    const regions = {};
+    ps.forEach(p => { regions[p.region] = (regions[p.region] || 0) + 1; });
+    const region = (cottonRegion && regions[cottonRegion]) ? cottonRegion : Object.entries(regions).sort((a, b) => b[1] - a[1])[0]?.[0];
+    ps = ps.filter(p => p.region === region);
+    const byDay = {};
+    ps.forEach(p => { byDay[p.price_date] = num(p.price_per_unit); });
+    return {
+      commodity: r.commodity, unit: r.unit, region: region || null,
+      series: Object.entries(byDay).sort().map(([d, v]) => ({ d, v })),
+      contracts: r.contracts.map(c => ({ d: (c.contract_date || c.created_at || '').slice(0, 10), q: num(c.quantity), p: num(c.price_per_unit) })),
+      avg: r.avg, budget: r.budget,
+    };
+  });
+  return { rows: rows.map(({ contracts, ...x }) => x), charts, contractedQtyPrev: Object.fromEntries(rows.map(r => [r.commodity, contractedPrev.filter(c => norm(c.commodity) === norm(r.commodity)).reduce((t, c) => t + num(c.quantity), 0)])) };
+}
+
+// ── What changed this month ────────────────────────────────────────────────
+function changes(D, season, month, cur, prevCrops, prevInputsV, prevWater, prevLive) {
+  const rows = [];
+  const pm = prevMonth(month);
+  rows.push({ k: 'Rainfall in month', a: rainForMonth(D, pm), b: cur.weather.month.rain, u: 'mm' });
+  const pPlant = Object.values(plantedBy(D, monthEnd(pm))).reduce((a, b) => a + b, 0);
+  const cPlant = Object.values(plantedBy(D, monthEnd(month))).reduce((a, b) => a + b, 0);
+  if (pPlant || cPlant) rows.push({ k: 'Crop planted this season', a: pPlant, b: cPlant, u: 'ha' });
+  cur.crops.filter(c => c.reforecastChanged).forEach(c => {
+    const p = prevCrops.find(x => x.crop === c.crop);
+    rows.push({ k: `${c.crop} yield reforecast`, a: p?.reYield ?? c.budgetYield, b: c.reYield, u: `${c.unit}/ha`, dp: 1, flag: true });
+  });
+  if (cur.livestock) rows.push({ k: 'Cattle on hand', a: prevLive, b: cur.livestock.total.closing, u: 'hd' });
+  cur.marketing.rows.filter(r => r.contracted).slice(0, 2).forEach(r => rows.push({ k: `${r.commodity} contracted`, a: cur.marketing.contractedQtyPrev[r.commodity] || 0, b: r.contracted, u: r.unit }));
+  const ohV = cur.inputs.reduce((t, i) => t + i.onHandV, 0);
+  if (ohV || prevInputsV) rows.push({ k: 'Inputs on hand', a: prevInputsV, b: ohV, u: '$' });
+  if (cur.water.has) rows.push({ k: 'Water used to date', a: prevWater, b: cur.water.used, u: 'ML' });
+  return rows;
+}
+
+// ── Entry point ────────────────────────────────────────────────────────────
+export async function buildReportData(farm, season, month, content = {}) {
+  const D = await fetchAll(farm, season, month);
+  const refc = content.cropping?.reforecasts || {};
+  const crops = cropping(D, season, month, refc);
+  const pm = prevMonth(month);
+  const prevCrops = cropping(D, season, pm, content.cropping?.reforecastsPrev || {});
+  const cur = {
+    weather: weather(D, season, month),
+    water: water(D, month),
+    crops,
+    fieldNotes: fieldNotes(D, month),
+    agronomist: agronomist(D),
+    inputs: inputs(D, season, month),
+    livestock: livestock(D, month),
+  };
+  cur.marketing = marketing(D, farm, season, month, crops);
+  const prevInputsV = cur.inputs.reduce((t, i) => t + i.onHandPrevV, 0);
+  const prevWater = water(D, pm).used;
+  const prevLive = cur.livestock ? cur.livestock.total.opening : null;
+  cur.changes = changes(D, season, month, cur, prevCrops, prevInputsV, prevWater, prevLive);
+  cur.builtAt = new Date().toISOString();
+  cur.month = month; cur.season = season;
+  return cur;
+}
