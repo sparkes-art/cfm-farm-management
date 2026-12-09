@@ -1958,6 +1958,10 @@ export async function openLivestockForm(container, existing = null) {
     `;
     // Recalc on any field change
 
+    // Whichever of price / gross the user typed last drives the other.
+    // A gross typed from the document stays authoritative; a gross we worked
+    // out from the price follows the price.
+    let grossAuto = false;
     const recalcLine = (changedField) => {
       const headEl   = div.querySelector('.ls-head');
       const weightEl = div.querySelector('.ls-weight');
@@ -1967,26 +1971,30 @@ export async function openLivestockForm(container, existing = null) {
       const head     = parseFloat(headEl.value)   || 0;
       const weight   = parseFloat(weightEl.value) || 0;
       const gross    = parseFloat(grossEl.value)  || 0;
+      const price    = parseFloat(priceEl.value)  || 0;
 
-      // Gross is always the authoritative figure from the document.
-      // Price per kg/head is always derived from gross — never drives gross.
-      if (gross && head) {
-        if (basis === 'per_kg' && weight) {
-          priceEl.value = (gross / (head * weight)).toFixed(4);
-        } else if (basis === 'per_head') {
-          priceEl.value = (gross / head).toFixed(2);
-        } else {
-          priceEl.value = '';
-        }
-      } else if (!gross && head) {
-        // No gross yet — allow price entry to calculate gross
-        const price = parseFloat(priceEl.value) || 0;
-        if (changedField === 'price' || changedField === 'head' || changedField === 'weight') {
-          let calcGross = 0;
-          if (basis === 'per_kg' && weight && price) calcGross = head * weight * price;
-          else if (basis === 'per_head' && price) calcGross = head * price;
-          if (calcGross) grossEl.value = calcGross.toFixed(2);
-        }
+      const priceFromGross = () => {
+        if (!gross || !head) return;
+        if (basis === 'per_kg' && weight) priceEl.value = (gross / (head * weight)).toFixed(4);
+        else if (basis === 'per_head')    priceEl.value = (gross / head).toFixed(2);
+      };
+      const grossFromPrice = () => {
+        let calc = 0;
+        if (basis === 'per_kg' && head && weight && price) calc = head * weight * price;
+        else if (basis === 'per_head' && head && price)    calc = head * price;
+        if (calc) { grossEl.value = calc.toFixed(2); grossAuto = true; }
+        else if (grossAuto) { grossEl.value = ''; }
+      };
+
+      if (changedField === 'gross') {
+        grossAuto = false;
+        priceFromGross();
+      } else if (changedField === 'price') {
+        grossFromPrice();
+      } else if (gross && !grossAuto) {
+        priceFromGross();
+      } else {
+        grossFromPrice();
       }
       recalcTotals();
     };

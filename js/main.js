@@ -9,7 +9,7 @@ import { toast, show, hide, qs } from './ui.js?v=1794969436166';
 // Module loaders (lazy — only imported when navigated to)
 const MODULE_LOADERS = {
   outputs: async () => {
-    const m = await import('../modules/outputs/outputs.js?v=1796790000000');
+    const m = await import('../modules/outputs/outputs.js?v=1796810000000');
     return { mount: m.mountOutputs, unmount: m.unmountOutputs };
   },
   inputs: async () => {
