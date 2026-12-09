@@ -2619,9 +2619,9 @@ function _css() {
     .mgmt-card--live .mgmt-table-label { padding-left: 14px !important; }
     .mgmt-card--live .mgmt-table-group td { padding: 3px 8px !important; font-size: 9.5px; }
     .mgmt-card--live .mgmt-live-note { padding: 6px 12px 8px; font-size: 10.5px; }
-    .mgmt-live-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+    .mgmt-live-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 40%); }
     .mgmt-live-main { min-width: 0; }
-    .mgmt-live-comments { border-left: 1px solid var(--border); background: var(--page-bg, #f7f9fb); display: flex; flex-direction: column; max-height: 420px; min-width: 0; }
+    .mgmt-live-comments { border-left: 1px solid var(--border); background: var(--page-bg, #f7f9fb); display: flex; flex-direction: column; max-height: 460px; min-width: 0; }
     .mgmt-lc-head { padding: 8px 12px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--hint); border-bottom: 1px solid var(--border); }
     .mgmt-lc-head span { margin-left: 4px; color: var(--ink-mid, #44546a); }
     .mgmt-lc-new { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
