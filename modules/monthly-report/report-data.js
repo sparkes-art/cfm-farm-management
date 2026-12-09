@@ -43,7 +43,7 @@ async function fetchAll(farm, season, month) {
   const [
     planEntries, plantSessions, mgmtIncome, mgmtTypes, contracts, invoices,
     obs, overrides, averages, extractionSites, meterReads, waterAccounts, waterUsage,
-    stockItems, stockMoves, deliveryCosts, agroReports, commodities,
+    stockItems, stockMoves, deliveryCosts, agroReports, commodities, mgmtComments, profiles,
   ] = await Promise.all([
     safe(dbSelect('crop_plan_entries', `farm_id=eq.${fid}&select=*`)),
     safe(dbSelect('planting_sessions', `farm_id=eq.${fid}&select=id,season_label,field_name,sub_block,commodity,variety,notes,closing_notes,status,created_at,updated_at,operator_default`)),
@@ -62,7 +62,9 @@ async function fetchAll(farm, season, month) {
     safe(dbSelect('stock_movements', `farm_id=eq.${fid}&occurred_on=lte.${mEnd}&select=id,item_id,movement_type,signed_qty,qty,unit,occurred_on,reason_code,source_ref,attributes`)),
     safe(dbSelect('delivery_costs', `farm_id=eq.${fid}&select=movement_id,unit_cost`)),
     safe(dbSelect('agronomy_reports', `farm_id=eq.${fid}&report_date=gte.${month}-01&report_date=lte.${mEnd}&order=report_date.asc`)),
-    safe(dbSelect('commodities', 'select=id,name')),
+    safe(dbSelect('commodities', 'select=id,name,is_livestock')),
+    safe(dbSelect('management_comments', `farm_id=eq.${fid}&season=eq.${season}&row_key=like.income:*&select=*&order=created_at.desc`)),
+    safe(dbSelect('user_profiles', 'select=id,full_name&limit=500')),
   ]);
   let rows = [];
   const sesInSeason = plantSessions.filter(s => (s.season_label || '').includes(season));
@@ -77,7 +79,8 @@ async function fetchAll(farm, season, month) {
     prices = await safe(dbSelect('market_prices', `commodity_id=in.(${commIds.join(',')})&price_date=gte.${sStart}&price_date=lte.${mEnd}&select=commodity_id,region,price_per_unit,price_date,unit&order=price_date.asc&limit=5000`));
   }
   return { planEntries, sessions: sesInSeason, rows, mgmtIncome, mgmtTypes, contracts, invoices, obs, overrides, averages,
-    extractionSites, meterReads, waterAccounts, waterUsage, stockItems, stockMoves, deliveryCosts, agroReports, commodities, prices };
+    extractionSites, meterReads, waterAccounts, waterUsage, stockItems, stockMoves, deliveryCosts, agroReports, commodities, prices,
+    mgmtComments, profiles };
 }
 
 // ── Weather ────────────────────────────────────────────────────────────────
@@ -276,6 +279,55 @@ function livestock(D, month) {
   return { rows: list, total, hasTransfers: list.some(r => r.transfers) };
 }
 
+
+// ── Livestock sales vs budget (same basis as the management report cattle card) ──
+// Budget lines: mgmt_crop_types under a livestock farming line — budget_units = head,
+// budget_yield = kg/hd, price_override = $/kg, expected_month = sale month (blank = spread).
+const SEASON_M = [7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6];
+function liveRows(D) {
+  return D.mgmtIncome.filter(i => i.section === 'farming' &&
+    (D.commodities.find(c => norm(c.name) === norm(i.name))?.is_livestock || ['hd', 'head'].includes(norm(i.unit))));
+}
+function liveSales(D, season, month) {
+  const rows = liveRows(D);
+  if (!rows.length) return null;
+  const sStart = seasonStart(season), mStart = `${month}-01`, mEnd = monthEnd(month);
+  const toIdx = SEASON_M.indexOf(+month.slice(5, 7));
+  const names = rows.map(r => norm(r.name));
+  const sale = inv => {
+    let b = inv.batches; if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = null; } }
+    const d = (Array.isArray(b) ? b : []).flatMap(x => x.lines || []).find(l => l.type === 'income' && l.description)?.description
+      || (inv.line_items || [])[0]?.commodity || '';
+    return names.includes(norm(d)) && inv.season === season;
+  };
+  const agg = (from, to) => D.invoices.filter(sale).filter(inv => {
+    const d = (inv.left_farm_date || inv.invoice_date || '').slice(0, 10);
+    return d >= from && d <= to;
+  }).reduce((t, inv) => {
+    const lines = Array.isArray(inv.livestock_lines) ? inv.livestock_lines : [];
+    const head = lines.length ? lines.reduce((a, l) => a + num(l.head), 0) : num(inv.total_qty);
+    lines.forEach(l => { if (num(l.avg_weight_kg) && num(l.head)) { t.kg += num(l.head) * num(l.avg_weight_kg); t.kgHead += num(l.head); } });
+    t.head += head; t.dollars += num(inv.gross_amount) + num(inv.total_quality_adj);
+    return t;
+  }, { head: 0, kg: 0, kgHead: 0, dollars: 0 });
+  const bud = { head: 0, kg: 0, dollars: 0 };
+  D.mgmtTypes.filter(t => rows.some(r => r.id === t.income_id)).forEach(t => {
+    const share = t.expected_month ? (SEASON_M.indexOf(t.expected_month) <= toIdx ? 1 : 0) : (toIdx + 1) / 12;
+    const h = num(t.budget_units), w = num(t.budget_yield), pr = num(t.price_override);
+    bud.head += h * share; bud.kg += h * w * share; bud.dollars += h * w * pr * share;
+  });
+  return { name: rows[0].name, month: agg(mStart, mEnd), ytd: agg(sStart, mEnd), bud, rowIds: rows.map(r => r.id) };
+}
+// Management report comments on the livestock card, for the manager to pick from
+function liveComments(D) {
+  const ids = liveRows(D).map(r => `income:${r.id}`);
+  const who = Object.fromEntries((D.profiles || []).map(p => [p.id, p.full_name]));
+  return (D.mgmtComments || []).filter(c => ids.includes(c.row_key)).map(c => ({
+    id: c.id, text: c.comment, who: who[c.created_by] || 'Unknown user',
+    date: (c.created_at || '').slice(0, 10), month: c.month || null,
+  }));
+}
+
 // ── Marketing ──────────────────────────────────────────────────────────────
 function marketing(D, farm, season, month, crops) {
   const mEnd = monthEnd(month);
@@ -326,6 +378,10 @@ function changes(D, season, month, cur, prevCrops, prevInputsV, prevWater, prevL
     rows.push({ k: `${c.crop} yield reforecast`, a: p?.reYield ?? c.budgetYield, b: c.reYield, u: `${c.unit}/ha`, dp: 1, flag: true });
   });
   if (cur.livestock) rows.push({ k: 'Cattle on hand', a: prevLive, b: cur.livestock.total.closing, u: 'hd' });
+  if (cur.liveSales && (cur.liveSales.ytd.head || cur.liveSales.bud.head)) {
+    const p = liveSales(D, season, pm);
+    rows.push({ k: 'Cattle sales this season', a: p?.ytd.dollars || 0, b: cur.liveSales.ytd.dollars, u: '$' });
+  }
   cur.marketing.rows.filter(r => r.contracted).slice(0, 2).forEach(r => rows.push({ k: `${r.commodity} contracted`, a: cur.marketing.contractedQtyPrev[r.commodity] || 0, b: r.contracted, u: r.unit }));
   const ohV = cur.inputs.reduce((t, i) => t + i.onHandV, 0);
   if (ohV || prevInputsV) rows.push({ k: 'Inputs on hand', a: prevInputsV, b: ohV, u: '$' });
@@ -348,6 +404,8 @@ export async function buildReportData(farm, season, month, content = {}) {
     agronomist: agronomist(D),
     inputs: inputs(D, season, month),
     livestock: livestock(D, month),
+    liveSales: liveSales(D, season, month),
+    liveComments: liveComments(D),
   };
   cur.marketing = marketing(D, farm, season, month, crops);
   const prevInputsV = cur.inputs.reduce((t, i) => t + i.onHandPrevV, 0);

@@ -10,8 +10,8 @@
 import { dbSelect, dbInsert, dbUpdate, uploadFile, subscribeTable } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, getActiveSeason, getSession, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast } from '../../js/ui.js?v=1794969436166';
-import { buildReportData, monthLabel, seasonMonths } from './report-data.js?v=1796780000000';
-import { renderPages, printDocument, PAGE_CSS } from './report-pages.js?v=1796780000000';
+import { buildReportData, monthLabel, monthShort, seasonMonths } from './report-data.js?v=1796880000000';
+import { renderPages, printDocument, PAGE_CSS } from './report-pages.js?v=1796880000000';
 
 const SECTIONS = [
   { key: 'summary',   label: 'Summary & what changed', needs: c => !c.summary?.text },
@@ -209,6 +209,15 @@ function _drawSection(write) {
       break;
     case 'livestock':
       body = sysCard('Livestock movements in the stocktake', d.livestock ? `<table class="mr-t"><thead><tr><th>Class</th><th class="r">Opening</th><th class="r">Births</th><th class="r">Sales</th><th class="r">Deaths</th><th class="r">Closing</th></tr></thead><tbody>${d.livestock.rows.map(r => `<tr><td>${esc(r.cls)}</td><td class="r">${n0(r.opening)}</td><td class="r">${n0(r.births)}</td><td class="r">${n0(r.sales)}</td><td class="r">${n0(r.deaths)}</td><td class="r">${n0(r.closing)}</td></tr>`).join('')}</tbody></table>` : '<p class="mr-empty">No livestock in the stocktake. The section is left out.</p>')
+        + (d.liveSales && (d.liveSales.ytd.head || d.liveSales.bud.head) ? sysCard('Cattle sales vs budget (management report)', (() => {
+            const S = d.liveSales, hd = o => o.head ? '$' + n0(o.dollars / o.head) : '–';
+            return `<table class="mr-t"><thead><tr><th></th><th class="r">${monthShort(_month)}</th><th class="r">Season to date</th><th class="r">Budget to date</th></tr></thead><tbody>
+              <tr><td>Head sold</td><td class="r">${n0(S.month.head)}</td><td class="r">${n0(S.ytd.head)}</td><td class="r">${n0(S.bud.head)}</td></tr>
+              <tr><td>$/hd</td><td class="r">${hd(S.month)}</td><td class="r">${hd(S.ytd)}</td><td class="r">${S.bud.head ? '$' + n0(S.bud.dollars / S.bud.head) : '–'}</td></tr>
+              <tr><td>Gross sales</td><td class="r">$${n0(S.month.dollars)}</td><td class="r">$${n0(S.ytd.dollars)}</td><td class="r">$${n0(S.bud.dollars)}</td></tr></tbody></table>
+              <p class="mr-help" style="margin:6px 0 0">Shown in $/hd — sale weights are dressed and the budget is liveweight, so $/kg is left off the investor report.</p>`;
+          })()) : '')
+        + _pickList('Comments from the management report', 'Comments on the cattle card. Ticked comments print as quotes (up to three).', (d.liveComments || []).map(x => ({ id: x.id, meta: `<b>${esc(x.who)}</b> · ${x.date}${x.month ? ' · re ' + x.month : ''}`, text: x.text })), 'comments', write, 'livestock')
         + area('livestock', 'text', 'Commentary', 'Sales, weights and prices, calving, losses.', 3);
       break;
     case 'whs':
@@ -232,10 +241,10 @@ function _drawSection(write) {
   _wireSection(main);
 }
 
-function _pickList(title, help, items, key, write) {
-  const picked = _content.cropping?.[key] || [];
+function _pickList(title, help, items, key, write, group = 'cropping') {
+  const picked = _content[group]?.[key] || [];
   return `<section class="mr-card"><div class="mr-cardhead"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2F6B4F" stroke-width="2" aria-hidden="true"><path d="M4 4h16v12H8l-4 4z"/></svg><b>${title}</b><span>${help}</span></div>
-  ${items.length ? items.map(it => `<div class="mr-note"><input type="checkbox" data-pick="${key}" value="${esc(it.id)}" ${picked.includes(it.id) ? 'checked' : ''} aria-label="Include in report" ${write ? '' : 'disabled'}><div class="mr-notebody"><span class="mr-notemeta">${it.meta}</span><span>“${esc(it.text)}”</span></div>${write ? `<button class="mr-link" data-append="${esc(it.text)}">Add to commentary</button>` : ''}</div>`).join('') : `<p class="mr-empty" style="padding:10px 16px">None recorded this month.</p>`}</section>`;
+  ${items.length ? items.map(it => `<div class="mr-note"><input type="checkbox" data-pick="${key}" data-pick-group="${group}" value="${esc(it.id)}" ${picked.includes(it.id) ? 'checked' : ''} aria-label="Include in report" ${write ? '' : 'disabled'}><div class="mr-notebody"><span class="mr-notemeta">${it.meta}</span><span>“${esc(it.text)}”</span></div>${write ? `<button class="mr-link" data-append="${esc(it.text)}" data-append-to="${group}">Add to commentary</button>` : ''}</div>`).join('') : `<p class="mr-empty" style="padding:10px 16px">None recorded${group === 'cropping' ? ' this month' : ' yet'}.</p>`}</section>`;
 }
 function _photoSlot(sec, key, label, write, isYield) {
   const v = isYield ? (_content.yield?.image ? { url: _content.yield.image } : null) : _content[sec]?.[key];
@@ -261,16 +270,17 @@ function _wireSection(main) {
     await _rebuild();
   }));
   main.querySelectorAll('[data-pick]').forEach(x => x.addEventListener('change', () => {
-    const key = x.dataset.pick;
-    let list = [...(_content.cropping?.[key] || [])];
+    const key = x.dataset.pick, group = x.dataset.pickGroup || 'cropping';
+    let list = [...(_content[group]?.[key] || [])];
     if (x.checked) list.push(x.value); else list = list.filter(v => v !== x.value);
-    if (key === 'fieldNotes' && list.length > 3) { x.checked = false; toast('Up to three field notes fit in the report', 'warning'); return; }
-    _set('cropping', key, list);
+    if ((key === 'fieldNotes' || key === 'comments') && list.length > 3) { x.checked = false; toast('Up to three fit in the report', 'warning'); return; }
+    _set(group, key, list);
   }));
   main.querySelectorAll('[data-append]').forEach(b => b.addEventListener('click', () => {
-    const ta = main.querySelector('#f-cropping-text');
+    const sec = b.dataset.appendTo || 'cropping';
+    const ta = main.querySelector(`#f-${sec}-text`); if (!ta) return;
     ta.value = (ta.value ? ta.value.trim() + '\n\n' : '') + b.dataset.append;
-    _set('cropping', 'text', ta.value);
+    _set(sec, 'text', ta.value);
   }));
   main.querySelectorAll('[data-upload]').forEach(inp => inp.addEventListener('change', async () => {
     const [sec, key] = inp.dataset.upload.split('|');

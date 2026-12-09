@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1796780000000';
+import { monthLabel, monthShort } from './report-data.js?v=1796880000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -209,15 +209,32 @@ ${wa.bores.length ? `<table class="rp-t"><thead><tr><th scope="col" style="width
 <table class="rp-t"><thead><tr><th scope="col" style="width:30%">Input</th><th scope="col" class="r" style="width:35%">Used to date</th><th scope="col" class="r" style="width:35%">On hand</th></tr></thead>
 <tbody>${inp.map(i => `<tr><th scope="row">${i.label}</th><td class="r">${money(i.usedV)}${i.used != null ? `<div class="rp-sub">${n0(i.used)} ${esc(i.unit)}</div>` : ''}</td><td class="r">${money(i.onHandV)}${i.onHand != null ? `<div class="rp-sub">${n0(i.onHand)} ${esc(i.unit)}</div>` : ''}</td></tr>`).join('')}</tbody>
 <tfoot><tr><th scope="row">Total</th><td class="r">${money(totals.u)}</td><td class="r">${money(totals.o)}</td></tr></tfoot></table>
-<p class="rp-note">From the stocktake ledger, valued at average cost. Still to use and still to buy follow once input plans are in the system.</p>` : '';
+${data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? '' : '<p class="rp-note">From the stocktake ledger, valued at average cost. Still to use and still to buy follow once input plans are in the system.</p>'}` : '';
   const L = data.livestock;
+  // Cattle sales vs budget — $/hd rather than $/kg, as sale weights are dressed and the budget is liveweight
+  const LS = data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? data.liveSales : null;
+  const vr = (a, b, f) => { if (!b) return '–'; const v = a - b; return `<span style="color:${v >= 0 ? '#2F6B4F' : '#B4432F'}">${v >= 0 ? '+' : '−'}${f(Math.abs(v))}</span>`; };
+  const liveSalesBlock = LS ? (() => {
+    const hd = o => o.head ? o.dollars / o.head : null;
+    const kg = o => o.kgHead ? o.kg / o.kgHead : null;
+    const bKg = LS.bud.head ? LS.bud.kg / LS.bud.head : null;
+    const r = (label, m, y, b, f, varAB) => `<tr><th scope="row">${label}</th><td class="r">${m != null && m !== 0 ? f(m) : '–'}</td><td class="r">${y != null && y !== 0 ? f(y) : '–'}</td><td class="r">${b != null && b !== 0 ? f(b) : '–'}</td><td class="r">${varAB ? vr(y || 0, b, f) : '–'}</td></tr>`;
+    return `<table class="rp-t" style="margin-top:10px"><thead><tr><th scope="col" style="width:28%">Cattle sales</th><th scope="col" class="r">${monthShort(month)}</th><th scope="col" class="r">Season to date</th><th scope="col" class="r">Budget to date</th><th scope="col" class="r">Variance</th></tr></thead>
+<tbody>${r('Head sold', LS.month.head, LS.ytd.head, LS.bud.head, n0, true)}${r('$/hd', hd(LS.month), hd(LS.ytd), LS.bud.head ? LS.bud.dollars / LS.bud.head : null, money, true)}</tbody>
+<tfoot><tr><th scope="row">Gross sales</th><td class="r">${money(LS.month.dollars)}</td><td class="r">${money(LS.ytd.dollars)}</td><td class="r">${money(LS.bud.dollars)}</td><td class="r">${vr(LS.ytd.dollars, LS.bud.dollars, money)}</td></tr></tfoot></table>`;
+  })() : '';
+  const lcPicks = c.livestock?.comments || [];
+  const lcs = (data.liveComments || []).filter(x => lcPicks.includes(x.id)).slice(0, 3);
+  const liveQuotes = lcs.length ? `<div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">${lcs.map(x => `<div class="rp-quote"><span>“${esc(x.text)}”</span><span>${esc(x.who)}, ${fmtDate(x.date)}</span></div>`).join('')}</div>` : '';
   const liveBlock = on(c, 'livestock') && L ? `<h2 class="rp-h2">Livestock</h2>${para(c.livestock?.text)}
 <table class="rp-t"><thead><tr><th scope="col" style="width:22%">Head, ${monthShort(month)}</th><th scope="col" class="r">Opening</th><th scope="col" class="r">Births</th><th scope="col" class="r">Purchases</th><th scope="col" class="r">Sales</th><th scope="col" class="r">Deaths</th>${L.hasTransfers ? '<th scope="col" class="r">Transfers</th>' : ''}<th scope="col" class="r">Closing</th></tr></thead>
 <tbody>${L.rows.map(r => `<tr><th scope="row">${esc(r.cls)}</th>${['opening', 'births', 'purchases', 'sales', 'deaths', ...(L.hasTransfers ? ['transfers'] : []), 'closing'].map(k => `<td class="r">${r[k] ? n0(r[k]) : (k === 'opening' || k === 'closing' ? '0' : '–')}</td>`).join('')}</tr>`).join('')}</tbody>
-<tfoot><tr><th scope="row">Total</th>${['opening', 'births', 'purchases', 'sales', 'deaths', ...(L.hasTransfers ? ['transfers'] : []), 'closing'].map(k => `<td class="r">${n0(L.total[k])}</td>`).join('')}</tr></tfoot></table>` : '';
+<tfoot><tr><th scope="row">Total</th>${['opening', 'births', 'purchases', 'sales', 'deaths', ...(L.hasTransfers ? ['transfers'] : []), 'closing'].map(k => `<td class="r">${n0(L.total[k])}</td>`).join('')}</tr></tfoot></table>${liveSalesBlock}${liveQuotes}` : (on(c, 'livestock') && LS ? `<h2 class="rp-h2">Livestock</h2>${para(c.livestock?.text)}${liveSalesBlock}${liveQuotes}` : '');
   const W = c.whs || {};
-  const whsBlock = on(c, 'whs') && (W.text || W.lti !== undefined) ? `<h2 class="rp-h2${liveBlock ? ' gap' : ''}">Work health &amp; safety</h2><div class="rp-tiles">${tile('Lost-time injuries', W.lti ?? '–')}${tile('Near misses', W.near ?? '–')}${tile('Inductions', W.inductions ?? '–')}${tile('Training sessions', W.training ?? '–')}</div>${para(W.text)}` : '';
-  if (inputsBlock || liveBlock || whsBlock) page(cols(inputsBlock, liveBlock + whsBlock));
+  // With cattle sales the livestock column is long, so WHS moves under Inputs
+  const whsLeft = !!(LS && liveBlock && inputsBlock);
+  const whsBlock = on(c, 'whs') && (W.text || W.lti !== undefined) ? `<h2 class="rp-h2${(whsLeft ? inputsBlock : liveBlock) ? ' gap' : ''}">Work health &amp; safety</h2><div class="rp-tiles">${tile('Lost-time injuries', W.lti ?? '–')}${tile('Near misses', W.near ?? '–')}${tile('Inductions', W.inductions ?? '–')}${tile('Training sessions', W.training ?? '–')}</div>${para(W.text)}` : '';
+  if (inputsBlock || liveBlock || whsBlock) page(whsLeft ? cols(inputsBlock + whsBlock, liveBlock) : cols(inputsBlock, liveBlock + whsBlock));
 
   // 5 · Marketing
   const mk = data.marketing;
