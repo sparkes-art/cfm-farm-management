@@ -1,13 +1,13 @@
 // modules/management-report/management-report.js
 // Management Report — card-based, three income sections
-// Farming Income · Other Income · Carryover Income (below the line)
+// Farming Income · Other Income · Carried Over Income (below the line)
 // All income configured manually via "Add" buttons — no budget import dependency.
 
 import { dbSelect, dbInsert, dbUpdate, dbDelete, subscribeTable } from '../../js/supabase-client.js';
 import { getActiveFarm, getActiveSeason, getSession, canWrite } from '../../js/app-state.js';
 import { formatCurrency, formatNumber, qs, toast } from '../../js/ui.js';
 import {
-  loadCommodities, getActiveCommodities, getCropTypes,
+  loadCommodities, getActiveCommodities, getCropTypes, getCommodities,
   getCommodityByName, addCommodity, addCropType,
   setCommodityVisible, isCommodityVisible,
   getCommodityNamesForGroup, getDisplayGroups,
@@ -18,6 +18,7 @@ let _subs   = [];
 let _modal  = null;   // currently open modal element
 let _activeTabs    = {}; // incomeId → active tab name
 let _collapsedCards = {}; // cardId → true if collapsed
+let _carried = null;      // Carried Over Income: { el, rows, invoices, season, farm, write }
 
 export function unmountManagementReport() {
   _subs.forEach(s => { try { s.unsubscribe(); } catch(e) {} });
@@ -131,7 +132,7 @@ async function _render(container) {
       ${_kpiTile('Farming Income (budget)', fC(farmingBudget), 'white')}
       ${_kpiTile('Other Income (budget)',   fC(otherBudget),   '#93c5fd')}
       ${_kpiTile('Total Revenue (budget)',  fC(totalBudget),   '#86efac')}
-      ${_kpiTile('Carryover (below line)',  fC(carryoverBudget), '#fcd34d')}
+      ${_kpiTile('Carried over income (below line)', fC(carryoverBudget), '#fcd34d')}
     </div>
 
     <!-- Body -->
@@ -159,25 +160,27 @@ async function _render(container) {
           : _emptyState('No other income added yet.', write, 'other')}
       </div>
 
-      <!-- ON-HAND INVENTORY (carryover) -->
+      <!-- CARRIED OVER INCOME (below the line) -->
       <div class="mgmt-section mgmt-section--carryover">
         <div class="mgmt-section-header">
-          <span class="mgmt-section-label">On-Hand Inventory <span class="mgmt-below-line">below the line</span></span>
-          ${write ? `<button class="mgmt-add-btn mgmt-add-btn--amber" data-section="carryover">+ Add Item</button>` : ''}
+          <span class="mgmt-section-label">Carried Over Income <span class="mgmt-below-line">below the line</span></span>
+          ${write ? `<button class="mgmt-add-btn mgmt-add-btn--amber" data-carried-add="1">+ Add line</button>` : ''}
         </div>
         <div class="mgmt-carryover-note">
-          Prior season commodities on hand and sold in this season. These receipts are excluded from farming income KPIs.
+          Prior-season crop on hand at the start of this season. Sales are picked up from invoices for that crop year and are kept out of farming income.
         </div>
-        ${carryoverRows.length
-          ? carryoverRows.map(r => _carryoverCard(r, invoices, season)).join('')
-          : _emptyState('No carryover income added yet.', write, 'carryover')}
+        <div id="mgmt-carried"></div>
       </div>
 
     </div>
   `;
 
   // ── Wire events ─────────────────────────────────────────────────────────────
-  wrap.querySelectorAll('.mgmt-add-btn').forEach(btn => {
+  _carried = { el: wrap.querySelector('#mgmt-carried'), rows: carryoverRows, invoices, season, farm, write };
+  _renderCarried(_ytdMonthNow(wrap));
+  wrap.querySelector('[data-carried-add]')?.addEventListener('click', () => _openCarriedLineModal(null));
+
+  wrap.querySelectorAll('.mgmt-add-btn[data-section]').forEach(btn => {
     btn.addEventListener('click', () => _openAddModal(btn.dataset.section, farm, season, container));
   });
 
@@ -396,7 +399,7 @@ async function _render(container) {
     });
   }
 
-  if (ytdSel) ytdSel.addEventListener('change', _refreshYtd);
+  if (ytdSel) ytdSel.addEventListener('change', () => { _refreshYtd(); _renderCarried(_getYtdMonth()); });
   // Run once on mount to set initial chip states
   setTimeout(_refreshYtd, 0);
 }
@@ -1028,6 +1031,333 @@ function _carryoverCard(row, invoices, season) {
       </div>
       <div class="mgmt-tab-panel" data-tab="items">${lotsTab}</div>
     </div>`;
+}
+
+// ── Carried Over Income ───────────────────────────────────────────────────────
+// One table, one line per crop type carried in from an earlier crop year.
+// Storage: mgmt_income (section 'carryover', one per commodity) → mgmt_crop_types lines
+// (crop_type, crop_year, budget_units, price_override, expected_month).
+// Sales: invoice sale lines whose crop_year is the line's crop year, dated in this season
+// up to the YTD month. Matched on crop type name first, then on the crop type's commodity.
+// Seed transfers and expense-only batches are never counted as sales.
+
+const _MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const _norm = s => String(s || '').trim().toLowerCase();
+const _normUnit = u => ({ bale: 'bales', bales: 'bales', head: 'hd', hd: 'hd', t: 't', tonne: 't', tonnes: 't', kg: 'kg', ml: 'ML' })[_norm(u)] || _norm(u);
+
+function _priorSeason(season) {
+  const y = parseInt(String(season).slice(0, 4));
+  return isNaN(y) ? '' : `${y - 1}-${String(y).slice(-2)}`;
+}
+function _seasonOptions(season, selected) {
+  const y = parseInt(String(season).slice(0, 4));
+  const list = [1, 2, 3, 4].map(n => `${y - n}-${String(y - n + 1).slice(-2)}`);
+  if (selected && !list.includes(selected)) list.unshift(selected);
+  return list.map(v => `<option value="${v}" ${v === selected ? 'selected' : ''}>${v}</option>`).join('');
+}
+function _ytdMonthNow(wrap) {
+  const v = parseInt(wrap.querySelector('#mgmt-ytd-month')?.value);
+  return isNaN(v) ? new Date().getMonth() + 1 : v;
+}
+// Season runs Jul–Jun (same as the YTD selector). Returns [start, end] ISO dates.
+function _seasonWindow(season, toMonth) {
+  const y = parseInt(String(season).slice(0, 4));
+  const endYear = toMonth >= 7 ? y : y + 1;
+  const last = new Date(Date.UTC(endYear, toMonth, 0)).getUTCDate();
+  return [`${y}-07-01`, `${endYear}-${String(toMonth).padStart(2, '0')}-${String(last).padStart(2, '0')}`];
+}
+
+// All sale lines on an invoice: [{ commodity, crop_year, qty, unit, amount }]
+function _invoiceSaleLines(inv) {
+  if (inv.sale_type === 'seed_transfer') return [];
+  let b = inv.batches;
+  if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = null; } }
+  if (Array.isArray(b) && b.length) {
+    return b.map(x => {
+      const lines = (x.lines || []).filter(l => l.type === 'income');
+      const sale = lines.find(l => l.line_type !== 'qa' && l.description && l.description !== 'Quality adjustment');
+      if (!sale) return null;   // expense-only batch: never a sale
+      return {
+        commodity: sale.description,
+        crop_year: x.crop_year || inv.season,
+        qty: parseFloat(x.qty) || 0,
+        unit: x.unit || inv.master_unit,
+        amount: lines.reduce((t, l) => t + (parseFloat(l.amount) || 0), 0),
+      };
+    }).filter(Boolean);
+  }
+  // Legacy invoices: line_items
+  const out = {};
+  (inv.line_items || []).filter(l => l.type === 'income' && l.commodity).forEach(l => {
+    const k = `${_norm(l.commodity)}|${l.season || inv.season}`;
+    const o = out[k] ||= { commodity: l.commodity, crop_year: l.season || inv.season, qty: 0, unit: l.unit || inv.master_unit, amount: 0 };
+    o.amount += parseFloat(l.total) || 0;
+    if (l.line_type !== 'qa') o.qty += parseFloat(l.qty) || 0;
+  });
+  return Object.values(out);
+}
+
+function _carriedLines() {
+  const { rows, season } = _carried;
+  const masterTypes = getCropTypes();
+  const comms = getCommodities();
+  return rows.flatMap(r => r.cropTypes.map(ct => {
+    const master = masterTypes.find(t => _norm(t.name) === _norm(ct.crop_type) &&
+      _norm(comms.find(c => c.id === t.commodity_id)?.name) === _norm(r.name));
+    return {
+      ct, row: r, id: ct.id,
+      cropType: ct.crop_type, commodity: r.name, unit: r.unit,
+      cropYear: ct.crop_year || _priorSeason(season),
+      units: parseFloat(ct.budget_units) || 0,
+      price: ct.price_override ?? r.budget_price ?? null,
+      linked: !!master,
+      sold: 0, sales: 0, shared: false, invoices: [],
+    };
+  }));
+}
+
+function _renderCarried(toMonth) {
+  if (!_carried?.el) return;
+  const { el, invoices, season, write } = _carried;
+  const lines = _carriedLines();
+  const [from, to] = _seasonWindow(season, toMonth);
+
+  // Match sales
+  invoices.forEach(inv => {
+    const d = (inv.invoice_date || '').slice(0, 10);
+    if (!d || d < from || d > to) return;
+    _invoiceSaleLines(inv).forEach(sl => {
+      const pool = lines.filter(l => l.cropYear === sl.crop_year);
+      if (!pool.length) return;
+      let hit = pool.filter(l => _norm(l.cropType) === _norm(sl.commodity));
+      if (!hit.length) hit = pool.filter(l => _norm(l.commodity) === _norm(sl.commodity));
+      if (!hit.length) return;
+      const totalUnits = hit.reduce((t, l) => t + l.units, 0);
+      hit.forEach(l => {
+        const share = hit.length === 1 ? 1 : (totalUnits ? l.units / totalUnits : 1 / hit.length);
+        l.sales += sl.amount * share;
+        if (_normUnit(sl.unit) === _normUnit(l.unit)) l.sold += sl.qty * share;
+        if (hit.length > 1) l.shared = true;
+        l.invoices.push(inv.invoice_number || d);
+      });
+    });
+  });
+
+  const mon = _MONTHS[toMonth - 1];
+  const tot = lines.reduce((t, l) => {
+    const budget = l.units && l.price != null ? l.units * l.price : 0;
+    const left = Math.max(0, l.units - l.sold);
+    t.budget += budget; t.sales += l.sales; t.left += l.price != null ? left * l.price : 0;
+    return t;
+  }, { budget: 0, sales: 0, left: 0 });
+
+  el.innerHTML = lines.length ? `
+    <div class="mgmt-card mgmt-card--carryover" style="overflow-x:auto">
+      <table class="mgmt-table" style="min-width:980px">
+        <thead><tr>
+          <th>Crop type</th>
+          <th>Crop year</th>
+          <th class="num">On hand</th>
+          <th class="num">Budget $/unit</th>
+          <th class="num">Budget $</th>
+          <th class="num">Sold to ${mon}</th>
+          <th class="num">Sales to ${mon}</th>
+          <th class="num">Avg $/unit</th>
+          <th class="num">Still to sell</th>
+          <th class="num">Still to sell $</th>
+          <th>Expected</th>
+          ${write ? '<th></th>' : ''}
+        </tr></thead>
+        <tbody>
+          ${lines.map(l => {
+            const budget = l.units && l.price != null ? l.units * l.price : null;
+            const left = Math.max(0, l.units - l.sold);
+            const avg = l.sold ? l.sales / l.sold : null;
+            return `<tr>
+              <td>
+                <div style="font-weight:600">${esc(l.cropType)}</div>
+                <div style="font-size:11px;color:var(--hint)">${esc(l.commodity)}${l.linked ? '' : ' · <span style="color:var(--mgmt-amber)">not linked to a crop type, edit to link</span>'}</div>
+              </td>
+              <td>${esc(l.cropYear)}</td>
+              <td class="num">${fN(l.units, 1)} ${esc(l.unit)}</td>
+              <td class="num">${l.price != null ? fC(l.price, 2) : '—'}</td>
+              <td class="num" style="color:var(--mgmt-amber)">${fC(budget)}</td>
+              <td class="num">${l.sold ? `${fN(l.sold, 1)} ${esc(l.unit)}` : '—'}</td>
+              <td class="num" style="color:var(--mgmt-green);font-weight:600" title="${esc(l.invoices.join(', '))}">${l.sales ? fC(l.sales) : '—'}${l.shared ? '<div style="font-size:10px;color:var(--hint);font-weight:400">shared by on-hand units</div>' : ''}</td>
+              <td class="num">${avg != null ? fC(avg, 2) : '—'}</td>
+              <td class="num">${fN(left, 1)} ${esc(l.unit)}</td>
+              <td class="num">${l.price != null ? fC(left * l.price) : '—'}</td>
+              <td>${l.ct.expected_month ? monthName(l.ct.expected_month) : '—'}</td>
+              ${write ? `<td class="actions" style="white-space:nowrap">
+                <button class="mgmt-row-btn" data-carried-edit="${l.id}">Edit</button>
+                <button class="mgmt-row-btn mgmt-row-btn--red" data-carried-del="${l.id}" title="Delete line">&times;</button>
+              </td>` : ''}
+            </tr>`;
+          }).join('')}
+          <tr class="mgmt-table-total">
+            <td colspan="4">Total</td>
+            <td class="num" style="color:var(--mgmt-amber)">${fC(tot.budget)}</td>
+            <td class="num"></td>
+            <td class="num" style="color:var(--mgmt-green)">${fC(tot.sales)}</td>
+            <td class="num"></td>
+            <td class="num"></td>
+            <td class="num">${fC(tot.left)}</td>
+            <td colspan="${write ? 2 : 1}"></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>` : `<div class="mgmt-empty"><div class="mgmt-empty-msg">No carried over income yet.</div></div>`;
+
+  if (!write) return;
+  el.querySelectorAll('[data-carried-edit]').forEach(b => b.addEventListener('click', () => {
+    const l = lines.find(x => x.id === b.dataset.carriedEdit);
+    if (l) _openCarriedLineModal(l);
+  }));
+  el.querySelectorAll('[data-carried-del]').forEach(b => b.addEventListener('click', async () => {
+    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Delete?'; setTimeout(() => { b.dataset.armed = ''; b.innerHTML = '&times;'; }, 3000); return; }
+    const l = lines.find(x => x.id === b.dataset.carriedDel);
+    if (!l) return;
+    try {
+      await dbDelete('mgmt_crop_types', l.id);
+      if (!lines.some(x => x.row.id === l.row.id && x.id !== l.id)) await dbDelete('mgmt_income', l.row.id);
+      toast('Line deleted', 'success');
+    } catch (e) { toast('Delete failed', 'error'); }
+  }));
+}
+
+function _openCarriedLineModal(line) {
+  const { farm, season, rows } = _carried;
+  const isEdit = !!line;
+  const comms = getActiveCommodities(farm.id);
+  const commIds = new Set(comms.map(c => c.id));
+  const types = getCropTypes().filter(t => commIds.has(t.commodity_id));
+  const selKey = line ? (line.linked ? `${_norm(line.commodity)}|${_norm(line.cropType)}` : '') : '';
+  const options = comms.map(c => {
+    const ts = types.filter(t => t.commodity_id === c.id);
+    if (!ts.length) return '';
+    return `<optgroup label="${esc(c.name)}">${ts.map(t => {
+      const k = `${_norm(c.name)}|${_norm(t.name)}`;
+      return `<option value="${t.id}" ${k === selKey ? 'selected' : ''}>${esc(t.name)}</option>`;
+    }).join('')}</optgroup>`;
+  }).join('');
+  const unitOpts = ['t', 'bales', 'hd', 'kg', 'ML'];
+
+  const html = `
+    <div class="mgmt-modal-backdrop">
+      <div class="mgmt-modal">
+        <div class="mgmt-modal-header">
+          <div class="mgmt-modal-title">${isEdit ? 'Edit carried over line' : 'Add carried over line'}</div>
+          <button class="mgmt-modal-close">✕</button>
+        </div>
+        <div class="mgmt-modal-body">
+          ${isEdit && !line.linked ? `<div style="font-size:12px;color:var(--mgmt-amber);margin-bottom:10px">“${esc(line.cropType)}” isn’t one of your crop types. Pick the crop type it is so its sales can be matched.</div>` : ''}
+          <div class="mgmt-form-row">
+            <div class="mgmt-form-group">
+              <label>Crop type</label>
+              <select id="co-type" class="mgmt-input"><option value="">— Select crop type —</option>${options}</select>
+            </div>
+            <div class="mgmt-form-group">
+              <label>Crop year</label>
+              <select id="co-year" class="mgmt-input">${_seasonOptions(season, line?.cropYear || _priorSeason(season))}</select>
+            </div>
+          </div>
+          <div class="mgmt-form-row">
+            <div class="mgmt-form-group">
+              <label>On hand at start of season</label>
+              <input id="co-units" type="number" step="any" min="0" class="mgmt-input" value="${line?.units ?? ''}">
+            </div>
+            <div class="mgmt-form-group">
+              <label>Unit</label>
+              <select id="co-unit" class="mgmt-input">${unitOpts.map(u => `<option value="${u}" ${u === (line?.unit || 't') ? 'selected' : ''}>${u}</option>`).join('')}</select>
+            </div>
+            <div class="mgmt-form-group">
+              <label>Budget price ($/unit)</label>
+              <input id="co-price" type="number" step="0.01" min="0" class="mgmt-input" value="${line?.price ?? ''}">
+            </div>
+          </div>
+          <div class="mgmt-form-row">
+            <div class="mgmt-form-group">
+              <label>Expected sale month</label>
+              <select id="co-month" class="mgmt-input"><option value="">— Select —</option>${_MONTHS.map((m, i) => `<option value="${i + 1}" ${line?.ct.expected_month === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>
+            </div>
+            <div class="mgmt-form-group">
+              <label>Notes (optional)</label>
+              <input id="co-notes" type="text" class="mgmt-input" value="${esc(line?.ct.notes || '')}">
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--hint)">Sales are matched from invoices with this crop year, so tag sales of this stock with the same crop year when invoicing.</div>
+        </div>
+        <div class="mgmt-modal-footer">
+          <button class="mgmt-btn mgmt-btn--ghost" id="co-cancel">Cancel</button>
+          <button class="mgmt-btn mgmt-btn--primary" id="co-save">Save</button>
+        </div>
+      </div>
+    </div>`;
+
+  _modal?.remove();
+  _modal = document.createElement('div');
+  _modal.innerHTML = html;
+  document.body.appendChild(_modal);
+  const q = id => _modal.querySelector(id);
+  const close = () => { _modal?.remove(); _modal = null; };
+  q('#co-cancel').onclick = close;
+  q('.mgmt-modal-close').onclick = close;
+
+  // Unit follows the commodity when adding
+  q('#co-type').addEventListener('change', () => {
+    const t = types.find(x => x.id === q('#co-type').value);
+    const c = t && comms.find(x => x.id === t.commodity_id);
+    if (c && !isEdit) q('#co-unit').value = _unitForCommodity(c);
+  });
+
+  q('#co-save').onclick = async () => {
+    const t = types.find(x => x.id === q('#co-type').value);
+    if (!t) { toast('Choose the crop type', 'warning'); return; }
+    const comm = comms.find(x => x.id === t.commodity_id);
+    const units = parseFloat(q('#co-units').value);
+    if (isNaN(units) || units <= 0) { toast('Enter the quantity on hand', 'warning'); return; }
+    const unit = q('#co-unit').value;
+    const price = parseFloat(q('#co-price').value);
+    const cropYear = q('#co-year').value;
+    const btn = q('#co-save'); btn.disabled = true;
+    try {
+      // Parent row per commodity (section carryover)
+      let parent = rows.find(r => _norm(r.name) === _norm(comm.name));
+      if (!parent) {
+        parent = await dbInsert('mgmt_income', {
+          farm_id: farm.id, season, section: 'carryover', name: comm.name, unit,
+          budget_price: isNaN(price) ? null : price, created_by: getSession()?.user?.id || null,
+        });
+      } else if (parent.unit !== unit) {
+        await dbUpdate('mgmt_income', parent.id, { unit, updated_at: new Date().toISOString() });
+      }
+      const payload = {
+        income_id: parent.id, farm_id: farm.id, season,
+        crop_type: t.name, crop_year: cropYear,
+        budget_units: units, price_override: isNaN(price) ? null : price,
+        expected_month: parseInt(q('#co-month').value) || null,
+        notes: q('#co-notes').value.trim() || null,
+        updated_at: new Date().toISOString(),
+      };
+      if (isEdit) {
+        await dbUpdate('mgmt_crop_types', line.id, payload);
+        // Moved to another commodity: tidy up an emptied parent
+        if (line.row.id !== parent.id && !rows.find(r => r.id === line.row.id)?.cropTypes.some(c => c.id !== line.id)) {
+          await dbDelete('mgmt_income', line.row.id);
+        }
+      } else {
+        await dbInsert('mgmt_crop_types', payload);
+      }
+      toast('Saved', 'success');
+      close();
+    } catch (e) {
+      btn.disabled = false;
+      const m = String(e.message || '');
+      if (m.includes('crop_year')) toast('Run migration 039 in Supabase first (adds crop year)', 'error');
+      else if (m.includes('duplicate') || m.includes('23505')) toast(`${t.name} is already a carried over line. Edit that line instead.`, 'error');
+      else toast('Save failed: ' + m.slice(0, 120), 'error');
+    }
+  };
 }
 
 // ── Match invoices to a commodity by name ─────────────────────────────────────
