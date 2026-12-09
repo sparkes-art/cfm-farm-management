@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1796910000000';
+import { monthLabel, monthShort } from './report-data.js?v=1796950000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -193,13 +193,14 @@ ${wa.bores.length ? `<table class="rp-t"><thead><tr><th scope="col" style="width
   const notes = data.fieldNotes.filter(n => picks.includes(n.id)).slice(0, 3);
   const agroPicks = c.cropping?.agronomist || [];
   const agro = data.agronomist.filter(a => agroPicks.includes(a.id));
-  const cropTbl = crops.length ? `<table class="rp-t"><thead><tr><th scope="col" style="width:22%">Season ${esc(data.season)}</th><th scope="col" class="r" style="width:13%">Budget ha</th><th scope="col" class="r" style="width:13%">Planted ha</th><th scope="col" class="r" style="width:13%">Budget yield</th><th scope="col" class="r" style="width:13%">Reforecast</th><th scope="col" class="r" style="width:13%">Budget prod</th><th scope="col" class="r" style="width:13%">Est. prod</th></tr></thead>
-<tbody>${crops.slice(0, 8).map(r => `<tr><th scope="row">${esc(r.crop)}</th><td class="r">${n0(r.budgetHa)}</td><td class="r">${n0(r.plantedHa)}</td><td class="r">${r.budgetYield != null ? `${n1(r.budgetYield)} ${r.unit}/ha` : '–'}</td><td class="r"${r.reforecastChanged ? ' style="font-weight:700"' : ''}>${r.reYield != null ? `${n1(r.reYield)} ${r.unit}/ha${r.reforecastChanged ? (r.reYield < r.budgetYield ? ' ▼' : ' ▲') : ''}` : '–'}</td><td class="r">${r.budgetProd != null ? `${n0(r.budgetProd)} ${r.unit}` : '–'}</td><td class="r"${r.reforecastChanged ? ' style="font-weight:700"' : ''}>${r.estProd != null ? `${n0(r.estProd)} ${r.unit}` : '–'}</td></tr>`).join('')}</tbody></table>` : '<p class="rp-note">No crops in this season’s crop plan.</p>';
+  const cropTbl = crops.length ? `<table class="rp-t"><thead><tr><th scope="col" style="width:22%">Season ${esc(data.season)}</th><th scope="col" class="r" style="width:13%">Budget ha</th><th scope="col" class="r" style="width:13%">Forecast ha</th><th scope="col" class="r" style="width:13%">Budget yield</th><th scope="col" class="r" style="width:13%">Reforecast</th><th scope="col" class="r" style="width:13%">Budget prod</th><th scope="col" class="r" style="width:13%">Est. prod</th></tr></thead>
+<tbody>${crops.slice(0, 8).map(r => `<tr><th scope="row">${esc(r.crop)}</th><td class="r">${n0(r.budgetHa)}</td><td class="r">${n0(r.forecastHa)}${r.plantedHa && !r.permanent ? `<div class="rp-sub">${n0(r.plantedHa)} planted</div>` : r.permanent ? '<div class="rp-sub">permanent</div>' : ''}</td><td class="r">${r.budgetYield != null ? `${n1(r.budgetYield)} ${r.unit}/ha` : '–'}</td><td class="r"${r.reforecastChanged ? ' style="font-weight:700"' : ''}>${r.reYield != null ? `${n1(r.reYield)} ${r.unit}/ha${r.reforecastChanged ? (r.reYield < r.budgetYield ? ' ▼' : ' ▲') : ''}` : '–'}</td><td class="r">${r.budgetProd != null ? `${n0(r.budgetProd)} ${r.unit}` : '–'}</td><td class="r"${r.reforecastChanged ? ' style="font-weight:700"' : ''}>${r.estProd != null ? `${n0(r.estProd)} ${r.unit}` : '–'}</td></tr>`).join('')}</tbody></table>` : '<p class="rp-note">No crops in this season’s crop plan.</p>';
+  const cropNote = crops.length ? '<p class="rp-note">Forecast ha is planted area where planted, otherwise the current crop plan, less area taken out. Budget is as approved; changes to the plan show as the difference.</p>' : '';
   const notesBlock = notes.length ? `<div style="display:flex;flex-direction:column;gap:8px"><span class="rp-label">From the field</span><div style="display:flex;flex-direction:column;gap:10px">${notes.map(n => `<div class="rp-quote"><span>“${esc(n.text)}”</span><span>${esc(n.who)}, ${esc(n.where)}${n.crop ? ' ' + esc(n.crop.toLowerCase()) : ''}, ${fmtDate(n.date)}</span></div>`).join('')}</div></div>` : '';
   const agroBlock = agro.length || c.cropping?.agronomistSummary ? `<div class="rp-agro"><span class="rp-label">From the agronomist</span>${c.cropping?.agronomistSummary ? para(c.cropping.agronomistSummary).replace(/rp-p/g, 't') : agro.map(a => `<span class="t">${esc(a.text)}</span>`).join('')}${agro.length ? `<span class="w">${esc([...new Set(agro.map(a => a.who))].join('; '))}, visits on ${agro.map(a => fmtDate(a.date)).join(' and ')}</span>` : ''}</div>` : '';
   const y = c.yield || {};
   const yieldBlock = on(c, 'yield') && y.image ? `<h2 class="rp-h2 gap">Yield zones</h2>${para(y.text)}<figure style="margin:0;display:flex;flex-direction:column;gap:6px">${y.caption ? `<figcaption class="rp-note">${esc(y.caption)}</figcaption>` : ''}<img src="${esc(y.image)}" alt="${esc(y.caption || 'Yield zone map')}" style="width:100%;max-height:300px;object-fit:contain;border-radius:4px"></figure>` : '';
-  if (on(c, 'cropping')) page(cols(`<h2 class="rp-h2">Cropping</h2>${para(c.cropping?.text)}${cropTbl}${notesBlock}`, agroBlock + yieldBlock));
+  if (on(c, 'cropping')) page(cols(`<h2 class="rp-h2">Cropping</h2>${para(c.cropping?.text)}${cropTbl}${cropNote}${notesBlock}`, agroBlock + yieldBlock));
 
   // 4 · Inputs, livestock & WHS
   const inp = data.inputs;

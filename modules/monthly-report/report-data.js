@@ -43,10 +43,10 @@ async function fetchAll(farm, season, month) {
   const [
     planEntries, plantSessions, mgmtIncome, mgmtTypes, contracts, invoices,
     obs, overrides, averages, extractionSites, meterReads, waterAccounts, waterUsage,
-    stockItems, stockMoves, deliveryCosts, agroReports, commodities, mgmtComments, profiles,
+    stockItems, stockMoves, deliveryCosts, agroReports, commodities, mgmtComments, profiles, stands,
   ] = await Promise.all([
     safe(dbSelect('crop_plan_entries', `farm_id=eq.${fid}&select=*`)),
-    safe(dbSelect('planting_sessions', `farm_id=eq.${fid}&select=id,season_label,field_name,sub_block,commodity,variety,notes,closing_notes,status,created_at,updated_at,operator_default`)),
+    safe(dbSelect('planting_sessions', `farm_id=eq.${fid}&select=id,season_label,field_name,sub_block,commodity,variety,notes,closing_notes,status,created_at,updated_at,operator_default,crop_plan_entry_id`)),
     safe(dbSelect('mgmt_income', `farm_id=eq.${fid}&season=eq.${season}&select=*`)),
     safe(dbSelect('mgmt_crop_types', `farm_id=eq.${fid}&season=eq.${season}&select=*`)),
     safe(dbSelect('forward_contracts', `farm_id=eq.${fid}&select=*`)),
@@ -65,6 +65,7 @@ async function fetchAll(farm, season, month) {
     safe(dbSelect('commodities', 'select=*')),
     safe(dbSelect('management_comments', `farm_id=eq.${fid}&season=eq.${season}&row_key=like.income:*&select=*&order=created_at.desc`)),
     safe(dbSelect('user_profiles', 'select=id,full_name&limit=500')),
+    safe(dbSelect('crop_stands', `farm_id=eq.${fid}&select=*`)),
   ]);
   let rows = [];
   const sesInSeason = plantSessions.filter(s => (s.season_label || '').includes(season));
@@ -84,7 +85,7 @@ async function fetchAll(farm, season, month) {
   }
   return { planEntries, sessions: sesInSeason, rows, mgmtIncome, mgmtTypes, contracts, invoices, obs, overrides, averages,
     extractionSites, meterReads, waterAccounts, waterUsage, stockItems, stockMoves, deliveryCosts, agroReports, commodities, prices,
-    mgmtComments, profiles };
+    mgmtComments, profiles, stands };
 }
 
 // ── Weather ────────────────────────────────────────────────────────────────
@@ -160,19 +161,37 @@ function plantedBy(D, end) {
   return out;
 }
 function cropping(D, season, month, reforecasts = {}) {
+  // Same basis as the Management Report forecast, as at the end of the report month:
+  // a plan line planted by then counts at planted ha under the crop actually planted,
+  // otherwise at plan ha; less area taken out. Active permanent stands count at their ha.
+  const mEnd = monthEnd(month);
   const ents = D.planEntries.filter(e => (e.season_label || '').includes(season));
-  const planted = plantedBy(D, monthEnd(month));
+  const phase = l => /^winter/i.test(l || '') ? 'Winter' : 'Summer';
+  const haBy = {};
+  D.rows.filter(r => r.row_date && r.row_date <= mEnd).forEach(r => { haBy[r.session_id] = (haBy[r.session_id] || 0) + num(r.hectares); });
   const byCrop = {};
+  const bucket = name => byCrop[norm(name)] ||= { crop: name, planHa: 0, plantedHa: 0, outHa: 0, fcHa: 0, yieldTarget: [] };
   ents.forEach(e => {
-    if (!e.commodity || norm(e.commodity) === 'fallow') return;
-    const k = norm(e.commodity);
-    const c = byCrop[k] ||= { crop: e.commodity, planHa: 0, outHa: 0, yieldTarget: [] };
-    c.planHa += num(e.planned_ha);
-    c.outHa += num(e.area_loss_ha);
+    const mine = D.sessions.filter(s => s.crop_plan_entry_id ? s.crop_plan_entry_id === e.id
+      : (s.field_name === e.paddock_name && (s.sub_block || '') === (e.sub_block || '') && phase(s.season_label) === phase(e.season_label)));
+    const planted = mine.reduce((t, s) => t + (haBy[s.id] || 0), 0);
+    const out = num(e.area_loss_ha);
+    const crop = planted > 0 ? (mine.find(s => haBy[s.id])?.commodity || e.commodity) : e.commodity;
+    if (!crop || norm(crop) === 'fallow') return;
+    const c = bucket(crop);
+    if (planted > 0) { c.plantedHa += planted; c.fcHa += Math.max(0, planted - out); }
+    else c.fcHa += Math.max(0, num(e.planned_ha) - out);
+    c.outHa += out;
+    if (e.commodity && norm(e.commodity) === norm(crop)) c.planHa += num(e.planned_ha);
     if (e.yield_target_t_ha) c.yieldTarget.push(num(e.yield_target_t_ha));
   });
-  return Object.values(byCrop).sort((a, b) => b.planHa - a.planHa).map(c => {
-    const mt = D.mgmtTypes.find(t => norm(t.crop_type) === norm(c.crop));
+  const y = parseInt(season.slice(0, 4));
+  (D.stands || []).filter(st => st.established_on <= mEnd && (!st.ended_on || st.ended_on >= `${y}-07-01`)).forEach(st => {
+    if (!st.commodity) return;
+    const c = bucket(st.commodity); c.fcHa += num(st.ha); c.plantedHa += num(st.ha); c.permanent = true;
+  });
+  return Object.values(byCrop).sort((a, b) => b.fcHa - a.fcHa).map(c => {
+    const mt = D.mgmtTypes.find(t => norm(t.crop_type) === norm(c.crop) && !t.expected_month);
     const parent = mt && D.mgmtIncome.find(i => i.id === mt.income_id);
     const unit = parent?.unit === 'bales' ? 'b' : (parent?.unit || 't');
     // Budget comes only from the Management Report crop types — never from the crop plan,
@@ -182,13 +201,12 @@ function cropping(D, season, month, reforecasts = {}) {
     const planYield = c.yieldTarget.length ? c.yieldTarget.reduce((a, b) => a + b, 0) / c.yieldTarget.length : null;
     const refc = reforecasts[norm(c.crop)];
     const reYield = refc != null && refc !== '' ? num(refc) : (budgetYield ?? planYield);
-    const plantedHa = planted[norm(c.crop)] || 0;
-    const estHa = Math.max(0, Math.max(c.planHa, plantedHa) - c.outHa);
     return {
-      crop: c.crop, commodity: parent?.name || c.crop, unit, budgetHa, planHa: c.planHa, plantedHa, outHa: c.outHa, noBudget: !mt,
+      crop: c.crop, commodity: parent?.name || c.crop, unit, budgetHa, planHa: c.planHa, plantedHa: c.plantedHa, outHa: c.outHa,
+      forecastHa: c.fcHa, permanent: !!c.permanent, noBudget: !mt,
       budgetYield, reYield, reforecastChanged: refc != null && refc !== '' && budgetYield != null && num(refc) !== budgetYield,
       budgetProd: budgetYield != null && budgetHa != null ? budgetHa * budgetYield : null,
-      estProd: reYield != null ? estHa * reYield : null,
+      estProd: reYield != null ? c.fcHa * reYield : null,
     };
   });
 }
