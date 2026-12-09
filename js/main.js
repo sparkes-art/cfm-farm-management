@@ -45,7 +45,7 @@ const MODULE_LOADERS = {
     return { mount: m.mountRecommendations, unmount: m.unmountRecommendations };
   },
   agronomy: async () => {
-    const m = await import('../modules/agronomy/agronomy.js?v=1796910000000');
+    const m = await import('../modules/agronomy/agronomy.js?v=1796920000000');
     return { mount: m.mountAgronomy, unmount: m.unmountAgronomy };
   },
   operations: async () => {

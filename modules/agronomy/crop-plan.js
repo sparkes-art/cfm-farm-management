@@ -489,9 +489,10 @@ function openEntryModal(r, presetPaddock = null) {
       <div class="form-group"><label class="form-label">Plan ha</label><input class="form-input" id="cp3-f-plan" type="number" min="0" step="0.1" value="${e?.planned_ha ?? ''}"><div id="cp3-f-area" style="font-size:11px;color:var(--hint);margin-top:3px"></div></div>
     </div>
     <div id="cp3-f-permbox" style="display:none;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:10px;font-size:13px">
-      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="cp3-f-perm" checked> Record as a <strong id="cp3-f-permkind">permanent stand</strong></label>
-      <div style="font-size:12px;color:var(--hint);margin:4px 0 0 24px">Untick if it's being grown as an annual crop this time.</div>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="cp3-f-perm"> Record as a <strong id="cp3-f-permkind">permanent stand</strong></label>
+      <div style="font-size:12px;color:var(--hint);margin:4px 0 0 24px">A permanent stand (pasture, perennial hay, trees) carries over every season and isn't replanted.</div>
       <div class="form-row" id="cp3-f-permfields" style="margin-top:8px">
+        <div class="form-group"><label class="form-label">Kind</label><select class="form-select" id="cp3-f-kind">${KINDS.map(k => `<option>${k}</option>`).join('')}</select></div>
         <div class="form-group"><label class="form-label">Established</label><input class="form-input" id="cp3-f-est" type="date" value="${today()}"></div>
         <div class="form-group"><label class="form-label">Renew every (years)</label><input class="form-input" id="cp3-f-renew" type="number" min="0" step="1"></div>
       </div>
@@ -533,7 +534,7 @@ function openEntryModal(r, presetPaddock = null) {
         const ct = cropTypeRow(crop);
         await dbInsert('crop_stands', {
           farm_id: farmId, paddock_name: pad, sub_block: block, commodity: crop, variety: g('#cp3-f-var').value.trim() || null,
-          kind: ct?.permanent_kind || null, ha: num(g('#cp3-f-plan').value) ?? padArea(pad),
+          kind: g('#cp3-f-kind').value || ct?.permanent_kind || null, ha: num(g('#cp3-f-plan').value) ?? padArea(pad),
           established_on: g('#cp3-f-est').value || today(), renew_years: num(g('#cp3-f-renew').value),
           notes: g('#cp3-f-notes').value.trim() || null,
         });
@@ -588,11 +589,12 @@ function openEntryModal(r, presetPaddock = null) {
   };
   const showPerm = () => {
     const ct = cropTypeRow(g('#cp3-f-crop').value);
-    const on = !isEdit && !!ct?.is_permanent && !_extra.standsMissing;
+    const on = !isEdit && !_extra.standsMissing;   // always offered when adding
     g('#cp3-f-permbox').style.display = on ? '' : 'none';
     if (on) {
-      g('#cp3-f-permkind').textContent = `permanent stand (${(ct.permanent_kind || 'permanent').toLowerCase()})`;
-      if (!g('#cp3-f-renew').value && ct.renew_years) g('#cp3-f-renew').value = ct.renew_years;
+      g('#cp3-f-perm').checked = !!ct?.is_permanent;   // default from the crop type, can be changed
+      if (ct?.permanent_kind && KINDS.includes(ct.permanent_kind)) g('#cp3-f-kind').value = ct.permanent_kind;
+      if (ct?.renew_years && !g('#cp3-f-renew').value) g('#cp3-f-renew').value = ct.renew_years;
     }
     togglePermFields();
   };
@@ -728,6 +730,12 @@ function openBulkPlan(D) {
       <div class="form-row">
         <div class="form-group"><label class="form-label">Crop *</label><select class="form-select" id="cp3-bp-crop">${cropOptions('')}</select></div>
         <div class="form-group"><label class="form-label">Variety</label><input class="form-input" id="cp3-bp-var" placeholder="Optional"></div>
+        <div class="form-group"><label class="form-label">Plan as</label><select class="form-select" id="cp3-bp-as"><option value="annual">Annual crop (${_phase})</option>${_extra.standsMissing ? '' : '<option value="perm">Permanent stand</option>'}</select></div>
+      </div>
+      <div class="form-row" id="cp3-bp-permf" style="display:none">
+        <div class="form-group"><label class="form-label">Kind</label><select class="form-select" id="cp3-bp-kind">${KINDS.map(k => `<option>${k}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">Established</label><input class="form-input" id="cp3-bp-est" type="date" value="${today()}"></div>
+        <div class="form-group"><label class="form-label">Renew every (years)</label><input class="form-input" id="cp3-bp-renew" type="number" min="0" step="1"></div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:4px 0 8px">
         <input class="form-input" id="cp3-bp-q" placeholder="Search paddocks…" style="flex:1;min-width:160px">
@@ -737,10 +745,20 @@ function openBulkPlan(D) {
       </div>
       <div style="border:1px solid var(--border);border-radius:8px;max-height:380px;overflow:auto">${pads.map(row).join('') || '<p style="padding:14px;color:var(--hint)">No paddocks set up for this farm.</p>'}</div>
       <p id="cp3-bp-sum" style="font-size:12px;color:var(--hint);margin:8px 0 0"></p>
-      <p style="font-size:12px;color:var(--hint);margin:4px 0 0">New paddocks go in at full paddock area. Paddocks already planned for ${_phase} keep their hectares and get the new crop. Planted paddocks and permanent stands can't be changed here.</p>`,
+      <p style="font-size:12px;color:var(--hint);margin:4px 0 0">Annual: new paddocks go in at full paddock area; paddocks already planned for ${_phase} keep their hectares and get the new crop. Permanent: each paddock becomes a stand that carries over every season (its ${_phase} plan line is replaced). Planted paddocks and existing stands can't be changed here.</p>`,
     confirmLabel: 'Apply',
     onMounted: ov => {
       const q = ov.querySelector('#cp3-bp-q'), ty = ov.querySelector('#cp3-bp-type'), sum = ov.querySelector('#cp3-bp-sum');
+      const asSel = ov.querySelector('#cp3-bp-as'), permF = ov.querySelector('#cp3-bp-permf');
+      const syncAs = () => { permF.style.display = asSel.value === 'perm' ? '' : 'none'; };
+      asSel.addEventListener('change', syncAs);
+      ov.querySelector('#cp3-bp-crop').addEventListener('change', e => {
+        const ct = cropTypeRow(e.target.value);
+        if (!_extra.standsMissing) asSel.value = ct?.is_permanent ? 'perm' : 'annual';
+        if (ct?.permanent_kind && KINDS.includes(ct.permanent_kind)) ov.querySelector('#cp3-bp-kind').value = ct.permanent_kind;
+        if (ct?.renew_years) ov.querySelector('#cp3-bp-renew').value = ct.renew_years;
+        syncAs();
+      });
       const rows = [...ov.querySelectorAll('.cp3-bp-row')];
       const recount = () => {
         const ch = [...ov.querySelectorAll('.cp3-bp-chk:checked')];
@@ -764,6 +782,20 @@ function openBulkPlan(D) {
       if (!crop) throw new Error('Choose a crop');
       if (!names.length) throw new Error('Tick at least one paddock');
       const farm = getActiveFarm(); const now = new Date().toISOString();
+      if (overlay.querySelector('#cp3-bp-as').value === 'perm') {
+        const g = id => overlay.querySelector(id);
+        const kind = g('#cp3-bp-kind').value, est = g('#cp3-bp-est').value || today(), renew = num(g('#cp3-bp-renew').value);
+        const stands = names.map(n => {
+          const plans = (planBy[n] || []).filter(r => !r.aHa);
+          const ha = plans.length && plans.every(r => !r.block) ? plans.reduce((t, r) => t + (r.pHa || 0), 0) || padHa(pads.find(p => p.name === n)) : padHa(pads.find(p => p.name === n));
+          return { farm_id: farm?.id || farm, paddock_name: n, sub_block: null, commodity: crop, variety, kind, ha, established_on: est,
+                   renew_years: renew ?? (cropTypeRow(crop)?.renew_years || null) };
+        });
+        await dbInsert('crop_stands', stands);
+        await Promise.all(names.flatMap(n => (planBy[n] || []).filter(r => !r.aHa)).map(r => dbDelete('crop_plan_entries', r.id)));
+        toast(`${crop} recorded as a permanent stand on ${names.length} paddock${names.length === 1 ? '' : 's'}`, 'success');
+        await refreshStands(); return;
+      }
       const existing = names.flatMap(n => (planBy[n] || []).filter(r => !r.aHa));
       const fresh = names.filter(n => !(planBy[n] || []).length).map(n => pads.find(p => p.name === n));
       await Promise.all(existing.map(r => dbUpdate('crop_plan_entries', r.id, { commodity: crop, ...(variety ? { variety } : {}), updated_at: now })));
