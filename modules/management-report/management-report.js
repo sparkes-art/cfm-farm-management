@@ -2144,19 +2144,37 @@ function _renderLivestock(toMonth) {
     // Sales by class: budget classes + any mob with sales
     const names = [...new Set([...(row.cropTypes || []).map(ct => ct.crop_type), ...Object.keys(A.byMob)])];
     const clsRows = names.map(n => {
-      const ct = (row.cropTypes || []).find(c => _norm(c.crop_type) === _norm(n));
+      const cts = (row.cropTypes || []).filter(c => _norm(c.crop_type) === _norm(n))
+        .sort((x, y) => _SEASON_MONTHS.indexOf(x.expected_month) - _SEASON_MONTHS.indexOf(y.expected_month));
       const a = Object.entries(A.byMob).find(([k]) => _norm(k) === _norm(n))?.[1] || { head: 0, kg: 0, kgHead: 0, dollars: 0 };
-      const bh = _num(ct?.budget_units), bw = _num(ct?.budget_yield), bp = _num(ct?.price_override);
-      const bd = bh * bw * bp;
-      return `<tr>
-        <td style="font-weight:600">${esc(n)}${ct?.expected_month ? `<div style="font-size:10px;color:var(--hint);font-weight:400">${MONTHS[ct.expected_month-1]}</div>` : ''}${!ct ? `<div style="font-size:10px;color:var(--hint);font-weight:400">not budgeted</div>` : ''}</td>
-        <td class="num">${bh ? fN(bh) : '—'}</td><td class="num">${bw ? fN(bw) : '—'}</td><td class="num">${bp ? fC(bp, 2) : '—'}</td>
-        <td class="num" style="color:var(--mgmt-blue)">${bd ? fC(bd) : '—'}</td>
+      const b = cts.reduce((t, c) => {
+        const h = _num(c.budget_units), w = _num(c.budget_yield), p = _num(c.price_override);
+        return { head: t.head + h, kg: t.kg + h * w, dollars: t.dollars + h * w * p };
+      }, { head: 0, kg: 0, dollars: 0 });
+      const one = cts.length === 1 ? cts[0] : null;
+      const btns = c => `<button class="mgmt-row-btn" data-live-edit="${c.id}">Edit</button><button class="mgmt-row-btn mgmt-row-btn--red" data-live-del="${c.id}">&times;</button>`;
+      const sub = cts.length ? cts.map(c => c.expected_month ? MONTHS[c.expected_month-1] : 'spread').join(' · ') : 'not budgeted';
+      const main = `<tr>
+        <td style="font-weight:600">${esc(n)}<div style="font-size:10px;color:var(--hint);font-weight:400">${sub}</div></td>
+        <td class="num">${b.head ? fN(b.head) : '—'}</td><td class="num">${b.head && b.kg ? fN(b.kg / b.head) : '—'}</td>
+        <td class="num">${b.kg ? fC(b.dollars / b.kg, 2) : '—'}</td>
+        <td class="num" style="color:var(--mgmt-blue)">${b.dollars ? fC(b.dollars) : '—'}</td>
         <td class="num" style="font-weight:600">${a.head ? fN(a.head) : '—'}</td><td class="num">${avgKg(a) ? fN(avgKg(a)) : '—'}</td>
         <td class="num">${perKg(a) ? fC(perKg(a), 2) : '—'}</td>
         <td class="num" style="color:var(--mgmt-green);font-weight:600">${a.dollars ? fC(a.dollars) : '—'}</td>
-        ${L.write ? `<td class="num actions">${ct ? `<button class="mgmt-row-btn" data-live-edit="${ct.id}">Edit</button><button class="mgmt-row-btn mgmt-row-btn--red" data-live-del="${ct.id}">&times;</button>` : `<button class="mgmt-row-btn" data-live-add-name="${esc(n)}">Budget</button>`}</td>` : ''}
+        ${L.write ? `<td class="num actions">${one ? btns(one) : cts.length ? '' : `<button class="mgmt-row-btn" data-live-add-name="${esc(n)}">Budget</button>`}</td>` : ''}
       </tr>`;
+      // More than one sale month: list each budget line under the class
+      const lines = cts.length > 1 ? cts.map(c => {
+        const h = _num(c.budget_units), w = _num(c.budget_yield), p = _num(c.price_override);
+        return `<tr style="font-size:12px;color:var(--hint)">
+          <td style="padding-left:28px">${c.expected_month ? MONTHS[c.expected_month-1] : 'Spread'}</td>
+          <td class="num">${h ? fN(h) : '—'}</td><td class="num">${w ? fN(w) : '—'}</td><td class="num">${p ? fC(p, 2) : '—'}</td>
+          <td class="num">${h * w * p ? fC(h * w * p) : '—'}</td><td colspan="4"></td>
+          ${L.write ? `<td class="num actions">${btns(c)}</td>` : ''}
+        </tr>`;
+      }).join('') : '';
+      return main + lines;
     }).join('');
     const unRow = A.un.head || A.un.dollars ? `<tr style="background:#fffbeb">
         <td style="font-weight:600;color:#92400e">Not yet allocated to a mob<div style="font-size:10px;font-weight:400">Allocate in Stocktake → Livestock</div></td>
