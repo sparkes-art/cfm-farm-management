@@ -299,6 +299,7 @@ function draw() {
         <input type="search" id="cp3-search" class="form-input" placeholder="Search paddock, crop, variety" value="${esc(_search)}" style="width:230px;font-size:13px;padding:6px 10px">
         <button class="btn btn-secondary btn-sm" id="cp3-csv">Export CSV</button>
         ${write ? `<button class="btn btn-secondary btn-sm" id="cp3-sync" title="Update planted ha from closed planting sessions">Sync actuals from Ops</button>
+        <button class="btn btn-secondary btn-sm" id="cp3-bulkplan">☑ Bulk plan</button>
         <button class="btn btn-primary btn-sm" id="cp3-add">+ Add</button>` : ''}
       </div>
     </div>
@@ -398,6 +399,7 @@ function bind(D) {
   });
 
   el.querySelector('#cp3-add')?.addEventListener('click', () => openEntryModal(null));
+  el.querySelector('#cp3-bulkplan')?.addEventListener('click', () => openBulkPlan(D));
   el.querySelector('#cp3-add-stand')?.addEventListener('click', () => openStandModal(null));
   el.querySelector('#cp3-sync')?.addEventListener('click', async () => { await _ctx.syncOps(); });
   el.querySelector('#cp3-csv')?.addEventListener('click', () => exportCsv(D));
@@ -692,6 +694,84 @@ function openEndStand(st, type) {
       const planNext = !renew && g('#cp3-e-plan')?.checked;
       await refreshStands();
       if (planNext) setTimeout(() => openEntryModal(null, st.paddock_name), 50);
+    },
+  });
+}
+
+
+// ── Bulk plan: pick many paddocks from a filterable list and give them one crop ──
+function openBulkPlan(D) {
+  const season = getActiveSeason();
+  const standOn = new Set(D.stands.filter(s => !s.s.ended_on).map(s => s.name));
+  const planBy = {};
+  D.annual.forEach(r => { (planBy[r.name] ||= []).push(r); });
+  const pads = [..._ctx.paddocks].sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { numeric: true }));
+  const types = [...new Set(pads.map(p => p.type).filter(Boolean))].sort();
+  const row = p => {
+    const plans = planBy[p.name] || [];
+    const planted = plans.some(r => r.aHa);
+    const stand = standOn.has(p.name);
+    const now = stand ? 'Permanent stand' : plans.length ? plans.map(r => `${r.pCrop || '—'}${r.block ? ' (' + r.block + ')' : ''}${r.aHa ? ' · planted' : ''}`).join(', ') : 'No plan';
+    const off = stand || planted;
+    return `<label class="cp3-bp-row" data-name="${esc(p.name.toLowerCase())}" data-type="${esc(p.type || '')}" style="display:grid;grid-template-columns:22px 1fr 110px 80px 1.3fr;gap:8px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--border-light);font-size:13px;${off ? 'opacity:.5' : 'cursor:pointer'}">
+      <input type="checkbox" class="cp3-bp-chk" value="${esc(p.name)}" ${off ? 'disabled' : ''}>
+      <span style="font-weight:500">${esc(p.name)}</span>
+      <span style="color:var(--hint);font-size:12px">${esc(p.type || '')}</span>
+      <span style="text-align:right;font-variant-numeric:tabular-nums">${padHa(p) != null ? padHa(p).toFixed(1) + ' ha' : '—'}</span>
+      <span style="color:var(--hint);font-size:12px">${esc(now)}</span>
+    </label>`;
+  };
+  const { overlay } = openModal({
+    title: `Bulk plan — ${_phase} ${esc(season)}`,
+    wide: true,
+    bodyHTML: `
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Crop *</label><select class="form-select" id="cp3-bp-crop">${cropOptions('')}</select></div>
+        <div class="form-group"><label class="form-label">Variety</label><input class="form-input" id="cp3-bp-var" placeholder="Optional"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:4px 0 8px">
+        <input class="form-input" id="cp3-bp-q" placeholder="Search paddocks…" style="flex:1;min-width:160px">
+        ${types.length ? `<select class="form-select" id="cp3-bp-type" style="width:auto"><option value="">All types</option>${types.map(t => `<option>${esc(t)}</option>`).join('')}</select>` : ''}
+        <button type="button" class="btn btn-ghost btn-sm" id="cp3-bp-all">Select shown</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="cp3-bp-none">Clear</button>
+      </div>
+      <div style="border:1px solid var(--border);border-radius:8px;max-height:380px;overflow:auto">${pads.map(row).join('') || '<p style="padding:14px;color:var(--hint)">No paddocks set up for this farm.</p>'}</div>
+      <p id="cp3-bp-sum" style="font-size:12px;color:var(--hint);margin:8px 0 0"></p>
+      <p style="font-size:12px;color:var(--hint);margin:4px 0 0">New paddocks go in at full paddock area. Paddocks already planned for ${_phase} keep their hectares and get the new crop. Planted paddocks and permanent stands can't be changed here.</p>`,
+    confirmLabel: 'Apply',
+    onMounted: ov => {
+      const q = ov.querySelector('#cp3-bp-q'), ty = ov.querySelector('#cp3-bp-type'), sum = ov.querySelector('#cp3-bp-sum');
+      const rows = [...ov.querySelectorAll('.cp3-bp-row')];
+      const recount = () => {
+        const ch = [...ov.querySelectorAll('.cp3-bp-chk:checked')];
+        const ha = ch.reduce((t, c) => t + (padHa(pads.find(p => p.name === c.value)) || 0), 0);
+        sum.textContent = ch.length ? `${ch.length} paddock${ch.length === 1 ? '' : 's'} selected · ${ha.toLocaleString('en-AU', { maximumFractionDigits: 1 })} ha` : 'No paddocks selected';
+      };
+      const filter = () => {
+        const t = (q.value || '').toLowerCase(), tp = ty?.value || '';
+        rows.forEach(r => { r.hidden = !(r.dataset.name.includes(t) && (!tp || r.dataset.type === tp)); });
+      };
+      q.addEventListener('input', filter); ty?.addEventListener('change', filter);
+      ov.querySelector('#cp3-bp-all').addEventListener('click', () => { rows.filter(r => !r.hidden).forEach(r => { const c = r.querySelector('.cp3-bp-chk'); if (!c.disabled) c.checked = true; }); recount(); });
+      ov.querySelector('#cp3-bp-none').addEventListener('click', () => { ov.querySelectorAll('.cp3-bp-chk').forEach(c => { c.checked = false; }); recount(); });
+      ov.addEventListener('change', e => { if (e.target.classList.contains('cp3-bp-chk')) recount(); });
+      recount();
+    },
+    onConfirm: async () => {
+      const crop = overlay.querySelector('#cp3-bp-crop').value;
+      const variety = overlay.querySelector('#cp3-bp-var').value.trim() || null;
+      const names = [...overlay.querySelectorAll('.cp3-bp-chk:checked')].map(c => c.value);
+      if (!crop) throw new Error('Choose a crop');
+      if (!names.length) throw new Error('Tick at least one paddock');
+      const farm = getActiveFarm(); const now = new Date().toISOString();
+      const existing = names.flatMap(n => (planBy[n] || []).filter(r => !r.aHa));
+      const fresh = names.filter(n => !(planBy[n] || []).length).map(n => pads.find(p => p.name === n));
+      await Promise.all(existing.map(r => dbUpdate('crop_plan_entries', r.id, { commodity: crop, ...(variety ? { variety } : {}), updated_at: now })));
+      if (fresh.length) await dbInsert('crop_plan_entries', fresh.map(p => ({
+        farm_id: farm?.id || farm, paddock_name: p.name, sub_block: null, season_label: `${_phase} ${season}`, season_type: _phase,
+        commodity: crop, variety, planned_ha: padHa(p), status: 'budget', updated_at: now })));
+      toast(`${crop} planned on ${names.length} paddock${names.length === 1 ? '' : 's'}`, 'success');
+      await refresh();
     },
   });
 }
