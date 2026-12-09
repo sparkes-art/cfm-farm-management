@@ -62,7 +62,7 @@ async function fetchAll(farm, season, month) {
     safe(dbSelect('stock_movements', `farm_id=eq.${fid}&occurred_on=lte.${mEnd}&select=id,item_id,movement_type,signed_qty,qty,unit,occurred_on,reason_code,source_ref,attributes`)),
     safe(dbSelect('delivery_costs', `farm_id=eq.${fid}&select=movement_id,unit_cost`)),
     safe(dbSelect('agronomy_reports', `farm_id=eq.${fid}&report_date=gte.${month}-01&report_date=lte.${mEnd}&order=report_date.asc`)),
-    safe(dbSelect('commodities', 'select=id,name,is_livestock')),
+    safe(dbSelect('commodities', 'select=*')),
     safe(dbSelect('management_comments', `farm_id=eq.${fid}&season=eq.${season}&row_key=like.income:*&select=*&order=created_at.desc`)),
     safe(dbSelect('user_profiles', 'select=id,full_name&limit=500')),
   ]);
@@ -73,10 +73,14 @@ async function fetchAll(farm, season, month) {
     rows.push(...await safe(dbSelect('planting_rows', `session_id=in.(${ids})&select=session_id,row_date,hectares,operator,notes`)));
   }
   let prices = [];
-  const contractComms = [...new Set(contracts.filter(c => c.crop_year === season).map(c => norm(c.commodity)))];
-  const commIds = commodities.filter(c => contractComms.includes(norm(c.name))).map(c => c.id);
+  const seasonCons = contracts.filter(c => c.crop_year === season);
+  const contractComms = [...new Set(seasonCons.map(c => norm(c.commodity)))];
+  const commIds = [...new Set([
+    ...commodities.filter(c => contractComms.includes(norm(c.name))).map(c => c.id),
+    ...seasonCons.map(c => c.commodity_id).filter(Boolean),
+  ])];
   if (commIds.length) {
-    prices = await safe(dbSelect('market_prices', `commodity_id=in.(${commIds.join(',')})&price_date=gte.${sStart}&price_date=lte.${mEnd}&select=commodity_id,region,price_per_unit,price_date,unit&order=price_date.asc&limit=5000`));
+    prices = await safe(dbSelect('market_prices', `commodity_id=in.(${commIds.join(',')})&price_date=gte.${sStart}&price_date=lte.${mEnd}&select=commodity_id,region,price_per_unit,price_date,unit,grade&order=price_date.asc&limit=5000`));
   }
   return { planEntries, sessions: sesInSeason, rows, mgmtIncome, mgmtTypes, contracts, invoices, obs, overrides, averages,
     extractionSites, meterReads, waterAccounts, waterUsage, stockItems, stockMoves, deliveryCosts, agroReports, commodities, prices,
@@ -347,7 +351,11 @@ function marketing(D, farm, season, month, crops) {
   // Daily price series per contracted commodity
   const charts = rows.filter(r => r.contracts.length).slice(0, 2).map(r => {
     const comm = D.commodities.find(c => norm(c.name) === norm(r.commodity));
-    let ps = comm ? D.prices.filter(p => p.commodity_id === comm.id) : [];
+    const ids = new Set([comm?.id, ...r.contracts.map(c => c.commodity_id)].filter(Boolean));
+    let ps = D.prices.filter(p => ids.has(p.commodity_id));
+    // Cotton feed carries a price per crop year each day: keep this season's (2026-27 → 2027)
+    const harvestYr = String(parseInt(season.slice(0, 4)) + 1);
+    if (ps.some(p => String(p.grade || '') === harvestYr)) ps = ps.filter(p => String(p.grade || '') === harvestYr);
     const cottonRegion = farm.settings?.cottonRegion;
     const regions = {};
     ps.forEach(p => { regions[p.region] = (regions[p.region] || 0) + 1; });
