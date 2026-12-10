@@ -56,7 +56,7 @@ const MODULE_LOADERS = {
     };
   },
   weather: async () => {
-    const m = await import('../modules/weather/weather.js?v=1794969436166');
+    const m = await import('../modules/weather/weather.js?v=1796960000000');
     return { mount: m.mountWeather };
   },
   budget: async () => {

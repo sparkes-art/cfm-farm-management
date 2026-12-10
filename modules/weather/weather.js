@@ -1,9 +1,9 @@
 // modules/weather/weather.js
 // Seasonal weather module — rainfall and GDD charts, BOM / Open-Meteo data
 
-import { dbSelect } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, dbInsert, dbUpdate, dbDelete } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, canWrite, getActiveSeason } from '../../js/app-state.js?v=1794969436166';
-import { qs } from '../../js/ui.js?v=1794969436166';
+import { qs, toast, openModal } from '../../js/ui.js?v=1794969436166';
 
 export async function mountWeather(container) {
   const farm = getActiveFarm();
@@ -104,6 +104,8 @@ async function _loadWeatherPanel(farm, season) {
       ltaTempMax: lta?.avg_temp_max ? parseFloat(lta.avg_temp_max) : null,
       ltaTempMin: lta?.avg_temp_min ? parseFloat(lta.avg_temp_min) : null,
       hasData: monthObs.length > 0 || !!override,
+      systemRain: monthObs.length ? Math.round(monthObs.reduce((s, r) => s + (parseFloat(r.rainfall_mm) || 0), 0) * 10) / 10 : null,
+      override: override || null,
     });
   }
 
@@ -198,7 +200,7 @@ async function _loadWeatherPanel(farm, season) {
         </div>
         <div style="display:flex;gap:6px">
           <button class="btn btn-secondary" id="wx-expand-rain" style="font-size:10px;padding:3px 8px" title="Expand chart">⤢</button>
-          ${canWrite() ? `<button class="btn btn-secondary" id="wx-override-btn" style="font-size:10px;padding:3px 8px">✎ Override</button>` : ''}
+          ${canWrite() ? `<button class="btn btn-secondary" id="wx-override-btn" style="font-size:10px;padding:3px 8px">✎ Edit rainfall</button>` : ''}
         </div>
       </div>
       <div style="display:flex;gap:10px;font-size:10px;color:var(--hint);margin-bottom:6px;flex-wrap:wrap">
@@ -321,8 +323,56 @@ async function _loadWeatherPanel(farm, season) {
     _openWeatherExpandModal('rainfall', farm, allMonths, cumActual, cumAvg, totalRain, ltaToDate, rainVar, rainVarColor, seasonYear, n);
   });
 
+  document.getElementById('wx-override-btn')?.addEventListener('click', () => _openRainOverride(farm, season, allMonths));
+
   document.getElementById('wx-expand-gdd')?.addEventListener('click', () => {
     _openWeatherExpandModal('gdd', farm, allMonths, gddCumActual, gddCumLTA, totalGDD, gddCumLTA[pastMonths.length-1], null, null, seasonYear, n);
+  });
+}
+
+
+// ── Rain gauge overrides: one figure per month, replaces the weather feed total ──
+function _openRainOverride(farm, season, allMonths) {
+  const months = allMonths.filter(m => !m.isFuture);
+  const fmt = v => v == null ? '—' : `${v} mm`;
+  const { overlay } = openModal({
+    title: 'Rain gauge readings',
+    wide: true,
+    bodyHTML: `
+      <p style="font-size:13px;color:var(--hint);margin:0 0 10px">Enter the month's total from your own gauge. It replaces the weather-feed figure in the charts, the Monthly Report and the season totals. Clear a box to go back to the feed.</p>
+      <div style="display:grid;grid-template-columns:90px 200px 140px;justify-content:start;gap:6px 16px;align-items:center;font-size:13px">
+        <div style="font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--hint)">Month</div>
+        <div style="font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--hint)">Weather feed</div>
+        <div style="font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--hint)">Gauge (mm)</div>
+        ${months.map((m, i) => `
+          <div style="font-weight:600">${m.label} ${String(m.year).slice(2)}</div>
+          <div style="color:var(--hint)">${fmt(m.systemRain)}${m.ltaRain != null ? ` · avg ${Math.round(m.ltaRain)} mm` : ''}</div>
+          <input class="form-input wx-ov" data-i="${i}" type="number" min="0" step="0.1" value="${m.override ? parseFloat(m.override.rainfall_mm) : ''}" placeholder="feed">`).join('')}
+      </div>`,
+    confirmLabel: 'Save',
+    onConfirm: async () => {
+      let changed = 0;
+      for (const inp of overlay.querySelectorAll('.wx-ov')) {
+        const m = months[+inp.dataset.i];
+        const raw = inp.value.trim();
+        const cur = m.override ? parseFloat(m.override.rainfall_mm) : null;
+        if (raw === '') {
+          if (m.override) { await dbDelete('weather_monthly_overrides', m.override.id); changed++; }
+          continue;
+        }
+        const v = parseFloat(raw);
+        if (isNaN(v) || v < 0) throw new Error(`${m.label}: enter a rainfall in mm`);
+        if (cur === v) continue;
+        if (m.override) await dbUpdate('weather_monthly_overrides', m.override.id, { rainfall_mm: v });
+        else await dbInsert('weather_monthly_overrides', { farm_id: farm.id, year: m.year, month: m.month, rainfall_mm: v });
+        changed++;
+      }
+      toast(changed ? `Rainfall saved (${changed} month${changed === 1 ? '' : 's'})` : 'No changes', 'success');
+      if (changed) {
+        const panel = document.getElementById('wx-panel');
+        if (panel) { panel.innerHTML = '<div style="font-size:11px;color:var(--hint);padding:12px 0">Refreshing…</div>'; await _loadWeatherPanel(farm, season); }
+      }
+    },
   });
 }
 
