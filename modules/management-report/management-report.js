@@ -100,6 +100,9 @@ async function _render(container) {
 
   // ── Crop plan forecast (plan where not planted, actual where planted, less area taken out) ──
   _plan = await _loadPlanForecast(farm, season);
+  // For shared crop types (e.g. Cotton Dryland under both Cotton Lint and Cotton Seed), the Monthly
+  // Report reforecast is entered in the main product's unit: keep every crop type row + its price
+  _plan.ctAll = cropTypeRows.map(ct => ({ ...ct, _price: _num(incomeRows.find(i => i.id === ct.income_id)?.budget_price) }));
   const allMgmtTypes = new Set(cropTypeRows.map(ct => _norm(ct.crop_type)));
   _plan.unbudgeted = [..._plan.byType.values()].filter(t => !allMgmtTypes.has(_norm(t.name)) && t.forecastHa > 0);
 
@@ -596,7 +599,7 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
     const actualIncome = matched.reduce((s, inv) =>
       s + (parseFloat(inv.gross_amount) || 0) + (parseFloat(inv.total_quality_adj) || 0), 0);
     return { row, totalBudgetProd, totalArea, budgetIncome, actualIncome, matched, fc: _rowForecast(row) };
-  });
+  }).sort((a, b) => b.budgetIncome - a.budgetIncome);   // main product (lint) first
   const totalForecast = memberData.reduce((s, d) => s + d.fc.income, 0);
 
   const totalBudget  = memberData.reduce((s, d) => s + d.budgetIncome, 0);
@@ -605,46 +608,63 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
   const totalArea    = memberData.reduce((s, d) => s + d.totalArea, 0);
   const allMatched   = memberData.flatMap(d => d.matched);
 
-  // ── Economics tab: one row per member ────────────────────────────────────
-  const econRows = memberData.map(d => `
-    <tr>
-      <td class="mgmt-table-label">${esc(d.row.name)}</td>
-      <td class="num">${fN(d.totalBudgetProd, 0)} ${d.row.unit}</td>
-      <td class="num">${d.row.budget_price ? fC(d.row.budget_price, 2) + '/' + d.row.unit : '—'}</td>
-      <td class="num" style="color:var(--mgmt-green)">${fC(d.budgetIncome)}</td>
-      <td class="num">${fC(d.fc.income)}</td>
-      <td class="num">${fC(d.actualIncome)}</td>
-      <td class="num">${d.budgetIncome ? _varSpan(d.actualIncome - d.budgetIncome) : '—'}</td>
-      ${write ? `<td class="num actions">
-        <button class="mgmt-row-btn" data-edit-income="${d.row.id}">Edit</button>
-        <button class="mgmt-row-btn mgmt-row-btn--red" data-delete-income="${d.row.id}">&times;</button>
-      </td>` : ''}
-    </tr>`).join('');
-
+  // ── Economics tab: same layout as a single commodity (metrics × Budget/Forecast/Harvested/Invoiced/Variance) ──
+  const anyPlan = memberData.some(d => d.fc.anyPlan || d.fc.area > 0);
+  const cols = anyPlan ? 6 : 5;
+  const vq = (f, b, u) => b ? `<span style="color:${f - b >= 0 ? 'var(--mgmt-green)' : 'var(--mgmt-red)'};font-weight:600">${f - b >= 0 ? '+' : ''}${fN(f - b, 0)}${u ? ' ' + u : ''}</span>` : '—';
+  const harvestedFor = d => {
+    // Same basis as a single commodity card: harvest records for this commodity
+    const recs = (harvestRows || []).filter(h => _norm(h.commodity || '') === _norm(d.row.name));
+    const q = recs.reduce((t, h) => t + (parseFloat(h.harvested_qty) || 0), 0);
+    return q || null;
+  };
+  // Area is shared by the members (lint and seed come off the same hectares): show the largest
+  const bArea = Math.max(0, ...memberData.map(d => d.totalArea));
+  const fArea = Math.max(0, ...memberData.map(d => d.fc.area));
+  const actions = d => write ? `<span class="mgmt-inline-actions"><button class="mgmt-row-btn" data-edit-income="${d.row.id}">Edit</button><button class="mgmt-row-btn mgmt-row-btn--red" data-delete-income="${d.row.id}">&times;</button></span>` : '';
   const econTab = `
     <table class="mgmt-table">
       <thead><tr>
-        <th>Revenue line</th>
-        <th class="num">Production</th>
-        <th class="num">$/unit</th>
-        <th class="num">Budget</th>
-        <th class="num">Forecast</th>
-        <th class="num">Actual</th>
-        <th class="num">Variance</th>
-        ${write ? '<th></th>' : ''}
+        <th>Metric</th><th class="num">Budget</th>${anyPlan ? '<th class="num">Forecast</th>' : ''}<th class="num">Harvested</th><th class="num">Invoiced</th><th class="num">${anyPlan ? 'Forecast vs budget' : 'Variance'}</th>
       </tr></thead>
       <tbody>
-        ${econRows}
+        <tr class="mgmt-table-group"><td colspan="${cols}">Production</td></tr>
+        ${anyPlan ? `<tr>
+          <td class="mgmt-table-label">Area (ha)</td>
+          <td class="num">${bArea ? fN(bArea, 0) : '—'}</td><td class="num" style="font-weight:600">${fN(fArea, 0)}</td>
+          <td class="num">—</td><td class="num">—</td><td class="num">${vq(fArea, bArea, 'ha')}</td>
+        </tr>` : ''}
+        ${memberData.map(d => { const h = harvestedFor(d); return `<tr>
+          <td class="mgmt-table-label">${esc(d.row.name)} (${d.row.unit})</td>
+          <td class="num">${d.totalBudgetProd ? fN(d.totalBudgetProd, 1) : '—'}</td>
+          ${anyPlan ? `<td class="num" style="font-weight:600">${fN(d.fc.prod, 1)}</td>` : ''}
+          <td class="num" style="${h ? 'font-weight:600' : 'color:var(--hint)'}">${h ? fN(h, 1) : '—'}</td><td class="num" style="color:var(--hint)">—</td>
+          <td class="num">${anyPlan ? vq(d.fc.prod, d.totalBudgetProd, d.row.unit) : (h && d.totalBudgetProd ? vq(h, d.totalBudgetProd, d.row.unit) : '—')}</td>
+        </tr>`; }).join('')}
+        <tr class="mgmt-table-group"><td colspan="${cols}">Revenue</td></tr>
+        ${memberData.map(d => `<tr>
+          <td class="mgmt-table-label">${esc(d.row.name)} price (/${d.row.unit})</td>
+          <td class="num">${d.row.budget_price ? fC(d.row.budget_price, 2) : '—'}</td>
+          ${anyPlan ? `<td class="num">${d.row.budget_price ? fC(d.row.budget_price, 2) : '—'}</td>` : ''}
+          <td class="num">—</td><td class="num" style="color:var(--hint)">—</td><td class="num">—</td>
+        </tr>`).join('')}
+        ${memberData.map(d => `<tr>
+          <td class="mgmt-table-label">${esc(d.row.name)} income ${actions(d)}</td>
+          <td class="num">${fC(d.budgetIncome)}</td>
+          ${anyPlan ? `<td class="num">${fC(d.fc.income)}</td>` : ''}
+          <td class="num">—</td><td class="num">${fC(d.actualIncome)}</td>
+          <td class="num">${anyPlan ? (d.budgetIncome ? _varSpan(d.fc.income - d.budgetIncome) : '—') : (d.budgetIncome ? _varSpan(d.actualIncome - d.budgetIncome) : '—')}</td>
+        </tr>`).join('')}
         <tr class="mgmt-table-total">
-          <td colspan="3">Gross income</td>
-          <td class="num" style="color:var(--mgmt-green)">${fC(totalBudget)}</td>
-          <td class="num">${fC(totalForecast)}</td>
-          <td class="num">${fC(totalActual)}</td>
-          <td class="num">${_varSpan(totalVariance)}</td>
-          ${write ? '<td></td>' : ''}
+          <td>Gross income</td>
+          <td class="num">${fC(totalBudget)}</td>
+          ${anyPlan ? `<td class="num">${fC(totalForecast)}</td>` : ''}
+          <td class="num">—</td><td class="num">${fC(totalActual)}</td>
+          <td class="num">${anyPlan ? (totalBudget ? _varSpan(totalForecast - totalBudget) : '—') : _varSpan(totalVariance)}</td>
         </tr>
       </tbody>
-    </table>`;
+    </table>
+    ${anyPlan ? `<div class="mgmt-live-note">Forecast = planted area where planted (actual crop), otherwise the crop plan, less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price is budget.</div>` : ''}`;
 
   // ── Sales Pipeline tab: combined view ─────────────────────────────────────
   const totalBudgetProd = memberData.reduce((s, d) => s + d.totalBudgetProd, 0);
@@ -787,6 +807,7 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <span class="mgmt-badge mgmt-badge-budget">${fC(totalBudget)} budgeted</span>
+          ${anyPlan ? `<span class="mgmt-badge" style="background:#f5f3ff;color:#5b21b6;border:1px solid #ddd6fe">${fC(totalForecast)} forecast</span>` : ''}
           ${totalActual > 0 ? `<span class="mgmt-badge mgmt-badge-actual">${fC(totalActual)} received</span>` : ''}
           <span class="mgmt-ytd-chip" data-ytd-income="${groupId}">YTD</span>
           <button class="mgmt-collapse-btn" data-collapse="${groupId}" title="${isCollapsed ? 'Expand' : 'Collapse'}">${isCollapsed ? '▼' : '▲'}</button>
@@ -2343,7 +2364,15 @@ function _ctForecast(ct) {
   const t = _plan?.byType.get(_norm(ct.crop_type));
   const rf = _plan?.reforecast?.[_norm(ct.crop_type)];
   const hasRf = rf != null && rf !== '';
-  const yld = hasRf ? _num(rf) : _num(ct.budget_yield);
+  // The reforecast belongs to the main product of this crop type (highest budget value per ha);
+  // other products of the same crop type (cotton seed) move in proportion to it
+  const sibs = (_plan?.ctAll || []).filter(x => _norm(x.crop_type) === _norm(ct.crop_type) && !x.expected_month);
+  const main = sibs.sort((a, b) => _num(b.budget_yield) * b._price - _num(a.budget_yield) * a._price)[0];
+  let yld = _num(ct.budget_yield);
+  if (hasRf) {
+    if (!main || main.id === ct.id) yld = _num(rf);
+    else if (_num(main.budget_yield)) yld = _num(ct.budget_yield) * _num(rf) / _num(main.budget_yield);
+  }
   const area = t ? t.forecastHa : 0;
   return { area, prod: area * yld, yld, reforecast: hasRf, paddocks: t?.paddocks || 0, planted: t?.plantedHa || 0, anyPlan: !!t };
 }
@@ -2857,6 +2886,8 @@ function _css() {
       .mgmt-live-comments { border-left: none; border-top: 1px solid var(--border); max-height: none; }
     }
     .mgmt-add-btn--ghost { background: transparent !important; color: var(--mgmt-blue, #1a5fb4) !important; border: 1px solid var(--border) !important; }
+    .mgmt-inline-actions { margin-left: 8px; display: inline-flex; gap: 4px; vertical-align: middle; }
+    .mgmt-inline-actions .mgmt-row-btn { font-size: 10px; padding: 1px 6px; }
     .mgmt-plan-warn { margin: 0 0 10px; padding: 8px 12px; border: 1px solid #fcd34d; background: #fffbeb; color: #92400e; border-radius: 8px; font-size: 12px; }
     .mgmt-live-cardnote { margin-top: 4px; font-size: 12px; color: var(--ink-mid, #44546a); font-style: italic; max-width: 640px; }
     .mgmt-live-linenote { margin-top: 2px; font-size: 11px; color: var(--ink-mid, #44546a); font-weight: 400; font-style: italic; }

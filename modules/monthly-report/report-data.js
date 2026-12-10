@@ -197,7 +197,9 @@ function cropping(D, season, month, reforecasts = {}) {
     const c = bucket(st.commodity); c.fcHa += num(st.ha); c.plantedHa += num(st.ha); c.permanent = true;
   });
   return Object.values(byCrop).sort((a, b) => b.fcHa - a.fcHa).map(c => {
-    const mt = D.mgmtTypes.find(t => norm(t.crop_type) === norm(c.crop) && !t.expected_month);
+    const priceOf = t => num(D.mgmtIncome.find(i => i.id === t.income_id)?.budget_price);
+    const mt = D.mgmtTypes.filter(t => norm(t.crop_type) === norm(c.crop) && !t.expected_month)
+      .sort((a, b) => num(b.budget_yield) * priceOf(b) - num(a.budget_yield) * priceOf(a))[0];
     const parent = mt && D.mgmtIncome.find(i => i.id === mt.income_id);
     const unit = parent?.unit === 'bales' ? 'b' : (parent?.unit || 't');
     // Budget comes only from the Management Report crop types — never from the crop plan,
@@ -209,7 +211,7 @@ function cropping(D, season, month, reforecasts = {}) {
     const reYield = refc != null && refc !== '' ? num(refc) : (budgetYield ?? planYield);
     return {
       crop: c.crop, commodity: parent?.name || c.crop, unit, budgetHa, planHa: c.planHa, plantedHa: c.plantedHa, outHa: c.outHa,
-      forecastHa: c.fcHa, permanent: !!c.permanent, noBudget: !mt,
+      forecastHa: c.fcHa, permanent: !!c.permanent, noBudget: !mt, mainTypeId: mt?.id || null,
       budgetYield, reYield, reforecastChanged: refc != null && refc !== '' && budgetYield != null && num(refc) !== budgetYield,
       budgetProd: budgetYield != null && budgetHa != null ? budgetHa * budgetYield : null,
       estProd: reYield != null ? c.fcHa * reYield : null,
@@ -401,7 +403,13 @@ function snapshot(D, season, month, crops, liveS) {
     types.filter(x => !x.expected_month).forEach(x => {
       const c = crops.find(cr => norm(cr.crop) === norm(x.crop_type));
       if (!c) return;
-      hasPlan = true; fArea += c.forecastHa || 0; fProd += c.estProd || 0; aArea += Math.max(0, (c.plantedHa || 0) - (c.outHa || 0));
+      hasPlan = true; fArea += c.forecastHa || 0; aArea += Math.max(0, (c.plantedHa || 0) - (c.outHa || 0));
+      if (!c.mainTypeId || c.mainTypeId === x.id) fProd += c.estProd || 0;
+      else {
+        const main = D.mgmtTypes.find(t => t.id === c.mainTypeId);
+        // e.g. cotton seed: forecast lint × (seed yield ÷ lint yield)
+        fProd += num(main?.budget_yield) ? (c.estProd || 0) * num(x.budget_yield) / num(main.budget_yield) : (c.forecastHa || 0) * num(x.budget_yield);
+      }
     });
     const sold = invs.reduce((t, i) => t + soldQty(i), 0);
     return { name: inc.name, live: false, unit, budget: bProd * price, forecast: hasPlan ? fProd * price : null, invoiced,
