@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1797100000000';
+import { monthLabel, monthShort } from './report-data.js?v=1797110000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -320,7 +320,7 @@ ${data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? '' : 
 <tfoot><tr><th scope="row">Total</th><td class="r">${money(T.budget)}</td><td class="r">${money(T.forecast)}</td><td class="r">${vr(T.forecast, T.budget)}</td><td class="r">${money(T.invoiced)}</td><td class="r">${pc(T.invoiced, T.forecast)}</td></tr></tfoot></table>`;
     page(`<h2 class="rp-h2">Management report snapshot</h2>${para(c.snapshot?.text)}
 <div class="rp-tiles" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:6px">${tile('Budget', money(T.budget), 'farming income, as approved', 'dark')}${tile('Forecast', money(T.forecast), `${T.forecast >= T.budget ? '+' : '−'}${money(Math.abs(T.forecast - T.budget))} vs budget`, 'green')}${tile('Invoiced to date', money(T.invoiced), `${pc(T.invoiced, T.forecast)} of forecast`)}</div>
-${tbl}<p class="rp-note">Budget from the Management Report. Forecast is the crop plan (planted area where planted, otherwise plan, less area taken out) × reforecast or budget yield × budget price; livestock carries its budget. Invoiced is sales invoices for ${esc(data.season)} dated to ${fmtDate(monthEndOf(month))}.</p>`);
+${tbl}<p class="rp-note">Budget from the Management Report. Forecast is the crop plan (planted area where planted, otherwise plan, less area taken out) × reforecast or budget yield, priced at contracts for contracted volume and the 30-day average market price for the rest (budget price where there's no market price); livestock carries its budget. Invoiced is sales invoices for ${esc(data.season)} dated to ${fmtDate(monthEndOf(month))}.</p>`);
   }
 
   // 7b · Management report detail: one economics table per commodity, six to a page
@@ -342,12 +342,12 @@ ${row('Gross income', [money(y.dollars), t ? money(t.dollars) : '–', money(a.d
 </tbody></table></div>`;
       }
       const B = D2.budget, F = D2.forecast, A = D2.actual, u = esc(r.unit);
-      return `<div class="rp-econ"><div class="rp-econ-h"><b>${esc(r.name)}</b><span>Forecast = crop plan · actual = planted / invoiced</span></div>
+      return `<div class="rp-econ"><div class="rp-econ-h"><b>${esc(r.name)}</b><span>Forecast = crop plan × contracts / 30-day market price</span></div>
 <table class="rp-t tight"><thead><tr><th scope="col" style="width:28%"></th><th scope="col" class="r">Budget</th><th scope="col" class="r">Forecast</th><th scope="col" class="r">Actual to ${M}</th><th scope="col" class="r">Forecast vs budget</th></tr></thead><tbody>
 ${row('Area (ha)', [n0(B.area), F ? n0(F.area) : '–', A.area != null ? n0(A.area) + '<div class="rp-sub">planted</div>' : '–', F ? sg(F.area - B.area, v => n0(v) + ' ha') : '–'])}
 ${row(`Production (${u})`, [n0(B.prod), F ? n0(F.prod) : '–', A.sold != null ? n0(A.sold) + '<div class="rp-sub">sold</div>' : '–', F ? sg(F.prod - B.prod, v => n0(v) + ' ' + u) : '–'])}
 ${row(`Yield (${u}/ha)`, [B.yld != null ? n1(B.yld) : '–', F && F.yld != null ? n1(F.yld) : '–', '–', F && F.yld != null && B.yld != null ? sg(F.yld - B.yld, n1) : '–'])}
-${row(`Price ($/${u})`, [dol(D2.price), F ? dol(D2.price) : '–', A.price != null ? dol(A.price) + '<div class="rp-sub">realised</div>' : '–', '–'])}
+${row(`Price ($/${u})`, [dol(D2.price), F && D2.fcPrice ? dol(D2.fcPrice.price) + `<div class="rp-sub">${D2.fcPrice.contracted && D2.fcPrice.open ? 'contracts + ' + (D2.fcPrice.avg30 != null ? '30-day avg' : 'budget') : D2.fcPrice.contracted ? 'contracts' : D2.fcPrice.avg30 != null ? '30-day avg' : 'budget'}</div>` : '–', A.price != null ? dol(A.price) + '<div class="rp-sub">realised</div>' : '–', F && D2.fcPrice && D2.price ? sg(D2.fcPrice.price - D2.price, v => '$' + n0(v)) : '–'])}
 ${row('Gross income', [money(r.budget), r.forecast != null ? money(r.forecast) : '–', money(r.invoiced), r.forecast != null ? sg(r.forecast - r.budget, money) : '–'], 'rp-econ-tot')}
 </tbody></table></div>`;
     };

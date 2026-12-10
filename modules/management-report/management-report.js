@@ -82,12 +82,12 @@ async function _render(container) {
   const farmingRows   = incomeWithTypes.filter(r => r.section === 'farming');
 
   // Livestock ledger (herd numbers + sales by mob) — only when a livestock line exists
-  let liveItems = [], liveMoves = [], liveComments = [], liveProfiles = [];
+  let liveItems = [], liveMoves = [];
+  const [liveComments, liveProfiles] = farmingRows.length ? await Promise.all([
+    dbSelect('management_comments', `farm_id=eq.${farm.id}&season=eq.${season}&row_key=like.income:*&select=*&order=created_at.desc`).catch(() => []),
+    dbSelect('user_profiles', 'select=id,full_name&limit=500').catch(() => []),
+  ]) : [[], []];
   if (farmingRows.some(_isLivestockRow)) {
-    [liveComments, liveProfiles] = await Promise.all([
-      dbSelect('management_comments', `farm_id=eq.${farm.id}&season=eq.${season}&row_key=like.income:*&select=*&order=created_at.desc`).catch(() => []),
-      dbSelect('user_profiles', 'select=id,full_name&limit=500').catch(() => []),
-    ]);
     liveItems = await dbSelect('stock_items', `farm_id=eq.${farm.id}&category=eq.livestock&select=id,name,subgroup,attributes&order=name`).catch(() => []);
     if (liveItems.length) {
       liveMoves = await dbSelect('stock_movements',
@@ -213,6 +213,7 @@ async function _render(container) {
   _live = { wrap, rows: farmingRows.filter(_isLivestockRow), invoices, items: liveItems, moves: liveMoves, season, farm, write,
             comments: liveComments, profiles: Object.fromEntries(liveProfiles.map(p => [p.id, p.full_name])) };
   _renderLivestock(_ytdMonthNow(wrap));
+  _renderAllComments(_ytdMonthNow(wrap));
   wrap.querySelector('[data-carried-add]')?.addEventListener('click', () => _openCarriedLineModal(null));
 
   wrap.querySelector('#mgmt-load-budget')?.addEventListener('click', () => _openBudgetLoad(farm, season, incomeRows, cropTypeRows));
@@ -439,7 +440,7 @@ async function _render(container) {
     });
   }
 
-  if (ytdSel) ytdSel.addEventListener('change', () => { _refreshYtd(); _renderCarried(_getYtdMonth()); _renderLivestock(_getYtdMonth()); });
+  if (ytdSel) ytdSel.addEventListener('change', () => { _refreshYtd(); _renderCarried(_getYtdMonth()); _renderLivestock(_getYtdMonth()); _renderAllComments(_getYtdMonth()); });
   // Run once on mount to set initial chip states
   setTimeout(_refreshYtd, 0);
 }
@@ -585,6 +586,10 @@ function _buildPipelineTab(row, matched, totalBudgetProd, budgetIncome) {
 // Single card with Economics, Sales Pipeline, and Crop Types tabs.
 // Each revenue line (Lint / Seed) appears as a separate row in Economics.
 function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
+  const gid = `group-${groupName.replace(/\s+/g, '-').toLowerCase()}`;
+  return _withComments(_farmingGroupCardInner(groupName, rows, invoices, harvestRows, season), gid);
+}
+function _farmingGroupCardInner(groupName, rows, invoices, harvestRows, season) {
   const write = canWrite();
   const groupId = `group-${groupName.replace(/\s+/g, '-').toLowerCase()}`;
   const activeTab = _activeTabs[groupId] || 'economics';
@@ -645,7 +650,7 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
         ${memberData.map(d => `<tr>
           <td class="mgmt-table-label">${esc(d.row.name)} price (/${d.row.unit})</td>
           <td class="num">${d.row.budget_price ? fC(d.row.budget_price, 2) : '—'}</td>
-          ${anyPlan ? `<td class="num">${d.row.budget_price ? fC(d.row.budget_price, 2) : '—'}</td>` : ''}
+          ${anyPlan ? `<td class="num" style="font-weight:600">${d.fc.price ? fC(d.fc.price, 2) : '—'}${d.fc.priceNote ? `<div class="mgmt-fc-note">${d.fc.priceNote}</div>` : ''}</td>` : ''}
           <td class="num">—</td><td class="num" style="color:var(--hint)">—</td><td class="num">—</td>
         </tr>`).join('')}
         ${memberData.map(d => `<tr>
@@ -664,7 +669,7 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
         </tr>
       </tbody>
     </table>
-    ${anyPlan ? `<div class="mgmt-live-note">Forecast = planted area where planted (actual crop), otherwise the crop plan, less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price is budget.</div>` : ''}`;
+    ${anyPlan ? `<div class="mgmt-live-note">Forecast = planted area where planted (actual crop), otherwise the crop plan, less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price: contracted volume at the average contract price, the rest at the 30-day average market price (budget price where there's no market price).</div>` : ''}`;
 
   // ── Sales Pipeline tab: combined view ─────────────────────────────────────
   const totalBudgetProd = memberData.reduce((s, d) => s + d.totalBudgetProd, 0);
@@ -833,6 +838,20 @@ function _farmingGroupCard(groupName, rows, invoices, harvestRows, season) {
 // ── Farming income card ───────────────────────────────────────────────────────
 function _farmingCard(row, invoices, harvestRows, season) {
   if (_isLivestockRow(row)) return _livestockCard(row, invoices, season);
+  return _withComments(_farmingCardInner(row, invoices, harvestRows, season), row.id);
+}
+// Wrap a card's tabs and panels in the two-column layout with a comments panel on the right
+function _withComments(html, id) {
+  const open = '<div class="mgmt-card-collapsible"';
+  const i = html.indexOf(open);
+  if (i < 0) return html;
+  const j = html.indexOf('>', i) + 1;
+  const end = html.lastIndexOf('</div>', html.lastIndexOf('</div>') - 1);   // closes .mgmt-card-collapsible
+  return html.slice(0, i).replace('class="mgmt-card ', 'class="mgmt-card mgmt-card--live ')
+    + html.slice(i, j) + `<div class="mgmt-live-grid"><div class="mgmt-live-main">` + html.slice(j, end)
+    + `</div><aside class="mgmt-live-comments" data-live-comments="${id}"></aside></div>` + html.slice(end);
+}
+function _farmingCardInner(row, invoices, harvestRows, season) {
   const write    = canWrite();
   const activeTab = _activeTabs[row.id] || 'economics';
 
@@ -895,7 +914,7 @@ function _farmingCard(row, invoices, harvestRows, season) {
         <tr>
           <td class="mgmt-table-label">Price (/${row.unit})</td>
           <td class="num">${fC(row.budget_price, 2)}</td>
-          ${hasPlan ? `<td class="num">${fC(row.budget_price, 2)}</td>` : ''}
+          ${hasPlan ? `<td class="num" style="font-weight:600">${fC(F.price, 2)}${F.priceNote ? `<div class="mgmt-fc-note">${F.priceNote}</div>` : ''}</td>` : ''}
           <td class="num">—</td>
           <td class="num" style="color:var(--hint)">${avgRealisedPrice ? fC(avgRealisedPrice, 2)+' avg realised' : '—'}</td>
           <td class="num">—</td>
@@ -910,7 +929,7 @@ function _farmingCard(row, invoices, harvestRows, season) {
         </tr>
       </tbody>
     </table>
-    ${hasPlan ? `<div class="mgmt-live-note">Forecast = planted area where planted (actual crop), otherwise the crop plan, less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price is budget.</div>` : ''}`;
+    ${hasPlan ? `<div class="mgmt-live-note">Forecast = planted area where planted (actual crop), otherwise the crop plan, less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price: contracted volume at the average contract price, the rest at the 30-day average market price (budget price where there's no market price).</div>` : ''}`;
 
   // ── Sales Pipeline tab ─────────────────────────────────────────────────────
   const pipelineTab = _buildPipelineTab(row, matched, totalBudgetProd, budgetIncome);
@@ -2293,8 +2312,6 @@ function _renderLivestock(toMonth) {
       <div class="mgmt-live-note">From Stocktake → Livestock. Head counts only — the herd isn't valued in this report.</div>`
       : `<div style="padding:16px 18px;color:var(--hint)">No livestock mobs with a balance yet — set opening balances in Stocktake → Livestock.</div>`;
 
-    _renderLiveComments(row, toMonth);
-
     // Wire class buttons (rendered after the main wiring pass)
     card.querySelectorAll('[data-live-add]').forEach(b => b.onclick = () => _openLiveClassModal(null, row, L.farm, L.season, L.items));
     card.querySelectorAll('[data-live-add-name]').forEach(b => b.onclick = () => _openLiveClassModal({ crop_type: b.dataset.liveAddName }, row, L.farm, L.season, L.items));
@@ -2328,6 +2345,7 @@ async function _loadPlanForecast(farm, season) {
     dbSelect('monthly_reports', `farm_id=eq.${farm.id}&season=eq.${season}&select=report_month,content&order=report_month.desc&limit=1`).catch(() => []),
   ]);
   out.reforecast = reports[0]?.content?.cropping?.reforecasts || {};
+  out.market = await _loadMarketBasis(farm, season);
   const ses = sessions.filter(s => seasonOf(s.season_label) === season && !s.is_replant);   // replants never add planted ha
   let rows = [];
   for (let i = 0; i < ses.length; i += 60) {
@@ -2379,7 +2397,62 @@ function _ctForecast(ct) {
 function _rowForecast(row) {
   const parts = (row.cropTypes || []).filter(ct => !ct.expected_month).map(_ctForecast);
   const area = parts.reduce((s, p) => s + p.area, 0), prod = parts.reduce((s, p) => s + p.prod, 0);
-  return { area, prod, income: prod * _num(row.budget_price), reforecast: parts.some(p => p.reforecast), anyPlan: parts.some(p => p.anyPlan) };
+  const fp = _fcPrice(row, prod);
+  return { area, prod, price: fp.price, priceNote: _fcPriceNote(fp, row.unit), priceBasis: fp.basis,
+           income: prod * (fp.price || 0), reforecast: parts.some(p => p.reforecast), anyPlan: parts.some(p => p.anyPlan) };
+}
+
+
+// ── Forecast price basis: contracts + 30-day average market price ─────────────
+// Per commodity: this season's forward contracts (volume, average price) and the average of
+// the daily market price over the 30 days to today (the farm's cotton region where set, else the
+// region with most prices; this season's crop year where the feed quotes one).
+async function _loadMarketBasis(farm, season, asOf = null) {
+  const end = asOf || new Date().toISOString().slice(0, 10);
+  const from = new Date(new Date(end + 'T00:00:00Z').getTime() - 30 * 864e5).toISOString().slice(0, 10);
+  const harvestYr = String(parseInt(season.slice(0, 4)) + 1);
+  const comms = getCommodities();
+  const [cons, prices] = await Promise.all([
+    dbSelect('forward_contracts', `farm_id=eq.${farm.id}&crop_year=eq.${encodeURIComponent(season)}&select=*`).catch(() => []),
+    comms.length ? dbSelect('market_prices', `commodity_id=in.(${comms.map(c => c.id).join(',')})&price_date=gte.${from}&price_date=lte.${end}&select=commodity_id,region,grade,price_per_unit,price_date&limit=5000`).catch(() => []) : [],
+  ]);
+  const out = {};
+  const pref = farm.settings?.cottonRegion;
+  comms.forEach(c => {
+    const k = _norm(c.name);
+    const cs = cons.filter(x => _norm(x.commodity) === k || x.commodity_id === c.id);
+    const qty = cs.reduce((t, x) => t + _num(x.quantity), 0);
+    const avgCon = qty ? cs.reduce((t, x) => t + _num(x.quantity) * _num(x.price_per_unit), 0) / qty : null;
+    let ps = prices.filter(p => p.commodity_id === c.id);
+    const regions = {}; ps.forEach(p => { if (p.region) regions[p.region] = (regions[p.region] || 0) + 1; });
+    const region = (pref && regions[pref]) ? pref : Object.entries(regions).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+    if (region) ps = ps.filter(p => p.region === region);
+    if (ps.some(p => String(p.grade || '') === harvestYr)) ps = ps.filter(p => String(p.grade || '') === harvestYr);
+    const byDay = {}; ps.forEach(p => { byDay[p.price_date] = _num(p.price_per_unit); });
+    const vals = Object.values(byDay);
+    const avg30 = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    if (qty || avg30 != null) out[k] = { contractedQty: qty, contractAvg: avgCon, avg30, days: vals.length, region, from, to: end };
+  });
+  return out;
+}
+// Forecast price for a commodity at a given forecast volume
+function _fcPrice(row, prod) {
+  const m = _plan?.market?.[_norm(row.name)] || {};
+  const budget = _num(row.budget_price) || null;
+  const cq = Math.min(m.contractedQty || 0, prod || m.contractedQty || 0);
+  const open = Math.max(0, (prod || 0) - cq);
+  const openPrice = m.avg30 ?? budget;
+  if (!prod) return { price: m.contractAvg ?? openPrice ?? budget, basis: m.contractAvg ? 'contracts' : m.avg30 != null ? 'market' : 'budget', m };
+  const val = cq * (m.contractAvg || 0) + open * (openPrice || 0);
+  const basis = cq && open ? (m.avg30 != null ? 'contracts + market' : 'contracts + budget') : cq ? 'contracts' : m.avg30 != null ? 'market' : 'budget';
+  return { price: val / prod, basis, m, cq, open };
+}
+function _fcPriceNote(fp, unit) {
+  const m = fp.m || {};
+  const parts = [];
+  if (fp.cq) parts.push(`${fN(fp.cq, 0)} ${unit} contracted @ ${fC(m.contractAvg, 2)}`);
+  if (fp.open) parts.push(`${fN(fp.open, 0)} ${unit} @ ${m.avg30 != null ? `${fC(m.avg30, 2)} (30-day avg${m.region ? ', ' + esc(m.region) : ''})` : 'budget'}`);
+  return parts.join(' · ');
 }
 
 // ── Comments beside the livestock card (management_comments, row_key 'income:<id>') ──
@@ -2449,12 +2522,16 @@ function _renderLiveComments(row, toMonth) {
 
 async function _reloadLiveComments() {
   const L = _live;
-  if (!L?.rows?.length) return;
+  if (!L?.wrap) return;
   try {
     L.comments = await dbSelect('management_comments', `farm_id=eq.${L.farm.id}&season=eq.${L.season}&row_key=like.income:*&select=*&order=created_at.desc`);
   } catch (e) { return; }
-  const toMonth = _ytdMonthNow(L.wrap);
-  L.rows.forEach(r => _renderLiveComments(r, toMonth));
+  _renderAllComments(_ytdMonthNow(L.wrap));
+}
+// Every card with a comments column: crop cards, the grouped Cotton card and livestock
+function _renderAllComments(toMonth) {
+  if (!_live?.wrap) return;
+  _live.wrap.querySelectorAll('[data-live-comments]').forEach(box => _renderLiveComments({ id: box.dataset.liveComments }, toMonth));
 }
 
 
@@ -2886,6 +2963,8 @@ function _css() {
       .mgmt-live-comments { border-left: none; border-top: 1px solid var(--border); max-height: none; }
     }
     .mgmt-add-btn--ghost { background: transparent !important; color: var(--mgmt-blue, #1a5fb4) !important; border: 1px solid var(--border) !important; }
+    .mgmt-fc-note { font-size: 10px; color: var(--hint); font-weight: 400; white-space: normal; max-width: 210px; margin-left: auto; line-height: 1.3; }
+    .mgmt-live-main { overflow-x: auto; }
     .mgmt-inline-actions { margin-left: 8px; display: inline-flex; gap: 4px; vertical-align: middle; }
     .mgmt-inline-actions .mgmt-row-btn { font-size: 10px; padding: 1px 6px; }
     .mgmt-plan-warn { margin: 0 0 10px; padding: 8px 12px; border: 1px solid #fcd34d; background: #fffbeb; color: #92400e; border-radius: 8px; font-size: 12px; }

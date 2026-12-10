@@ -368,7 +368,35 @@ function liveComments(D) {
 // Forecast = crop plan forecast production (same basis as the cropping table) × budget price;
 //           livestock has no forecast, so its budget is carried.
 // Invoiced = sales invoices for the commodity and season, dated up to the end of the month.
-function snapshot(D, season, month, crops, liveS) {
+
+// Forecast price for a commodity as at the report month end: this season's contracted volume at
+// its average contract price, the rest at the 30-day average daily market price (budget price
+// where there's no market price)
+function fcPriceFor(D, farm, season, month, name, prod, budget) {
+  const end = monthEnd(month);
+  const from = new Date(new Date(end + 'T00:00:00Z').getTime() - 30 * 864e5).toISOString().slice(0, 10);
+  const k = norm(name);
+  const comm = D.commodities.find(c => norm(c.name) === k);
+  const cs = D.contracts.filter(c => c.crop_year === season && norm(c.commodity) === k && (c.contract_date || c.created_at || '').slice(0, 10) <= end);
+  const cqAll = cs.reduce((t, c) => t + num(c.quantity), 0);
+  const cAvg = cqAll ? cs.reduce((t, c) => t + num(c.quantity) * num(c.price_per_unit), 0) / cqAll : null;
+  let ps = comm ? D.prices.filter(p => p.commodity_id === comm.id && p.price_date >= from && p.price_date <= end) : [];
+  const regions = {}; ps.forEach(p => { if (p.region) regions[p.region] = (regions[p.region] || 0) + 1; });
+  const pref = farm.settings?.cottonRegion;
+  const region = (pref && regions[pref]) ? pref : Object.entries(regions).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+  if (region) ps = ps.filter(p => p.region === region);
+  const hy = String(parseInt(season.slice(0, 4)) + 1);
+  if (ps.some(p => String(p.grade || '') === hy)) ps = ps.filter(p => String(p.grade || '') === hy);
+  const byDay = {}; ps.forEach(p => { byDay[p.price_date] = num(p.price_per_unit); });
+  const vals = Object.values(byDay);
+  const avg30 = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  const cq = Math.min(cqAll, prod || cqAll), open = Math.max(0, (prod || 0) - cq);
+  const openP = avg30 ?? budget;
+  const price = prod ? (cq * (cAvg || 0) + open * (openP || 0)) / prod : (cAvg ?? openP ?? budget);
+  return { price, contracted: cq, contractAvg: cAvg, open, avg30, region };
+}
+
+function snapshot(D, season, month, crops, liveS, farm) {
   const mEnd = monthEnd(month);
   const liveIds = new Set(liveRows(D).map(r => r.id));
   const batchesOf = inv => { let b = inv.batches; if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = null; } } return Array.isArray(b) ? b : []; };
@@ -412,8 +440,9 @@ function snapshot(D, season, month, crops, liveS) {
       }
     });
     const sold = invs.reduce((t, i) => t + soldQty(i), 0);
-    return { name: inc.name, live: false, unit, budget: bProd * price, forecast: hasPlan ? fProd * price : null, invoiced,
-      detail: { price, budget: { area: bArea, prod: bProd, yld: bArea ? bProd / bArea : null },
+    const fp = hasPlan ? fcPriceFor(D, farm || {}, season, month, inc.name, fProd, price || null) : null;
+    return { name: inc.name, live: false, unit, budget: bProd * price, forecast: hasPlan ? fProd * (fp.price || 0) : null, invoiced,
+      detail: { price, fcPrice: fp, budget: { area: bArea, prod: bProd, yld: bArea ? bProd / bArea : null },
                 forecast: hasPlan ? { area: fArea, prod: fProd, yld: fArea ? fProd / fArea : null } : null,
                 actual: { area: aArea || null, sold: sold || null, price: sold ? invoiced / sold : null } } };
   }).filter(r => r.budget || r.forecast || r.invoiced)
@@ -553,7 +582,7 @@ export async function buildReportData(farm, season, month, content = {}) {
     liveComments: liveComments(D),
   };
   cur.marketing = marketing(D, farm, season, month, crops);
-  cur.snapshot = snapshot(D, season, month, crops, cur.liveSales);
+  cur.snapshot = snapshot(D, season, month, crops, cur.liveSales, farm);
   const prevInputsV = cur.inputs.reduce((t, i) => t + i.onHandPrevV, 0);
   const prevWater = water(D, pm).used;
   const prevLive = cur.livestock ? cur.livestock.total.opening : null;

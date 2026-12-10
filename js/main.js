@@ -64,11 +64,11 @@ const MODULE_LOADERS = {
     return { mount: m.mountBudget, unmount: m.unmountBudget };
   },
   'management-report': async () => {
-    const m = await import('../modules/management-report/management-report.js?v=1797100000000');
+    const m = await import('../modules/management-report/management-report.js?v=1797110000000');
     return { mount: m.mountManagementReport, unmount: m.unmountManagementReport };
   },
   'monthly-report': async () => {
-    const m = await import('../modules/monthly-report/monthly-report.js?v=1797100000000');
+    const m = await import('../modules/monthly-report/monthly-report.js?v=1797110000000');
     return { mount: m.mountMonthlyReport, unmount: m.unmountMonthlyReport };
   },
   acquisitions: async () => {
