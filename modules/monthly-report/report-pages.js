@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1796950000000';
+import { monthLabel, monthShort } from './report-data.js?v=1796970000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -64,21 +64,46 @@ export const PAGE_CSS = `
 
 // ── Charts ─────────────────────────────────────────────────────────────────
 function rainChart(chart, W = 497) {
-  const H = 120, base = 100;
+  // Monthly bars (this year dark, long-term average light) on the left scale, plus
+  // cumulative season-to-date lines on the right scale: actual (solid) and long-term average (dashed).
+  const H = 150, top = 14, base = 120, R = 40;           // R = room for the right-hand axis
+  const PW = W - R;
   const max = Math.max(1, ...chart.map(c => Math.max(c.rain || 0, c.lta || 0)));
-  const sc = 92 / max;
-  const slot = W / Math.max(1, chart.length);
+  const sc = (base - top - 8) / max;
+  const slot = PW / Math.max(1, chart.length);
   const bw = Math.min(20, slot / 2 - 6);
+  let ca = 0, cl = 0;
+  const cum = chart.map(c => { if (c.rain != null) ca += c.rain; if (c.lta != null) cl += c.lta;
+    return { a: c.rain != null ? ca : null, l: c.lta != null ? cl : null }; });
+  const cmax = Math.max(1, ...cum.map(c => Math.max(c.a || 0, c.l || 0)));
+  const cy = v => base - (v / cmax) * (base - top);
+  const cx = i => slot * i + slot / 2;
   const parts = chart.map((c, i) => {
-    const cx = slot * i + slot / 2;
+    const x = cx(i);
     const ha = Math.max(c.rain ? 1 : 0, (c.rain || 0) * sc), hb = Math.max(c.lta ? 1 : 0, (c.lta || 0) * sc);
-    return `<rect x="${(cx - bw - 1).toFixed(1)}" y="${(base - ha).toFixed(1)}" width="${bw}" height="${ha.toFixed(1)}" fill="#1A2535"/>`
-      + `<rect x="${(cx + 1).toFixed(1)}" y="${(base - hb).toFixed(1)}" width="${bw}" height="${hb.toFixed(1)}" fill="#B8C9BE"/>`
-      + `<text x="${cx.toFixed(1)}" y="116">${c.label}</text>`
-      + (c.rain >= max * 0.25 ? `<text x="${(cx - bw / 2).toFixed(1)}" y="${(base - ha - 4).toFixed(1)}" fill="#1A2535">${Math.round(c.rain)}</text>` : '');
+    return `<rect x="${(x - bw - 1).toFixed(1)}" y="${(base - ha).toFixed(1)}" width="${bw}" height="${ha.toFixed(1)}" fill="#1A2535"/>`
+      + `<rect x="${(x + 1).toFixed(1)}" y="${(base - hb).toFixed(1)}" width="${bw}" height="${hb.toFixed(1)}" fill="#B8C9BE"/>`
+      + `<text x="${x.toFixed(1)}" y="${base + 16}">${c.label}</text>`;
   }).join('');
-  const label = chart.map(c => `${c.label} ${c.rain == null ? 'no data' : Math.round(c.rain)} vs ${c.lta == null ? 'no average' : Math.round(c.lta)}`).join(', ');
-  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly rainfall this season against long-term average: ${esc(label)}"><line x1="0" y1="${base}" x2="${W}" y2="${base}" stroke="#9AA5B4"/><g font-family="Inter, Arial, sans-serif" font-size="11" fill="#4A5568" text-anchor="middle">${parts}</g></svg>`;
+  const line = (key, attrs) => {
+    const pts = cum.map((c, i) => c[key] != null ? `${cx(i).toFixed(1)},${cy(c[key]).toFixed(1)}` : null).filter(Boolean);
+    return pts.length > 1 ? `<polyline points="${pts.join(' ')}" fill="none" ${attrs}/>` : '';
+  };
+  const lastA = [...cum].reverse().findIndex(c => c.a != null), lastL = [...cum].reverse().findIndex(c => c.l != null);
+  const iA = lastA < 0 ? -1 : cum.length - 1 - lastA, iL = lastL < 0 ? -1 : cum.length - 1 - lastL;
+  // End labels on the right axis, nudged apart if they would overlap
+  let yA = iA >= 0 ? cy(cum[iA].a) : null, yL = iL >= 0 ? cy(cum[iL].l) : null;
+  if (yA != null && yL != null && Math.abs(yA - yL) < 12) { if (yA <= yL) { yA -= (12 - (yL - yA)) / 2; yL = yA + 12; } else { yL -= (12 - (yA - yL)) / 2; yA = yL + 12; } }
+  const ends = (yA != null ? `<circle cx="${cx(iA).toFixed(1)}" cy="${cy(cum[iA].a).toFixed(1)}" r="3" fill="#2F6B4F"/><text x="${PW + 4}" y="${(yA + 4).toFixed(1)}" fill="#2F6B4F" font-weight="700" text-anchor="start">${Math.round(cum[iA].a)}</text>` : '')
+    + (yL != null ? `<text x="${PW + 4}" y="${(yL + 4).toFixed(1)}" fill="#6B7686" text-anchor="start">${Math.round(cum[iL].l)}</text>` : '');
+  const label = chart.map((c, i) => `${c.label} ${c.rain == null ? 'no data' : Math.round(c.rain)} vs ${c.lta == null ? 'no average' : Math.round(c.lta)}`).join(', ')
+    + (iA >= 0 ? `. Season to date ${Math.round(cum[iA].a)} mm` : '') + (iL >= 0 ? ` against an average of ${Math.round(cum[iL].l)} mm` : '');
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly rainfall this season against long-term average, with cumulative totals: ${esc(label)}">
+<line x1="0" y1="${base}" x2="${PW}" y2="${base}" stroke="#9AA5B4"/>
+<g font-family="Inter, Arial, sans-serif" font-size="11" fill="#4A5568" text-anchor="middle">${parts}</g>
+${line('l', 'stroke="#6B7686" stroke-width="1.5" stroke-dasharray="4 3"')}
+${line('a', 'stroke="#2F6B4F" stroke-width="2.2" stroke-linejoin="round"')}
+<g font-family="Inter, Arial, sans-serif" font-size="10.5">${ends}</g></svg>`;
 }
 
 function priceChart(ch, W = 497, H = 190) {
@@ -177,7 +202,7 @@ ${changesTable(data.changes, month)}
 <table class="rp-t"><thead><tr><th scope="col" style="width:28%">Rainfall (mm)</th><th scope="col" class="r" style="width:18%">This year</th><th scope="col" class="r" style="width:18%">Long-term avg</th><th scope="col" class="r" style="width:18%">Last year</th><th scope="col" class="r" style="width:18%">vs average</th></tr></thead>
 <tbody><tr><th scope="row">${monthShort(month)}</th><td class="r">${n0(w.month.rain)}</td><td class="r">${n0(w.month.lta)}</td><td class="r">${n0(w.month.last)}</td><td class="r">${pct(w.month.rain, w.month.lta)}</td></tr>
 <tr><th scope="row">Season to date (from 1 Jul)</th><td class="r">${n0(w.season.rain)}</td><td class="r">${n0(w.season.lta)}</td><td class="r">${n0(w.season.last)}</td><td class="r">${pct(w.season.rain, w.season.lta)}</td></tr></tbody></table>
-<figure style="margin:0;display:flex;flex-direction:column;gap:6px"><figcaption class="rp-note">Monthly rainfall this season (mm): this year (dark) against the long-term average (light)</figcaption>${rainChart(w.chart)}</figure>
+<figure style="margin:0;display:flex;flex-direction:column;gap:6px"><figcaption class="rp-note">Rainfall this season (mm). Bars: month, this year (dark) vs long-term average (light). Lines: season to date, this year (green) vs long-term average (dashed), totals at right.</figcaption>${rainChart(w.chart)}</figure>
 ${w.hasObs ? `<h2 class="rp-h2 gap">Weather</h2><div class="rp-tiles">${tile('Rain days', n0(w.rainDays))}${tile('Avg max', w.tmax != null ? `${n1(w.tmax)}°C` : '–', w.tmaxLta != null ? `${signed(w.tmax - w.tmaxLta, n1)}° on average` : '')}${tile('Avg min', w.tmin != null ? `${n1(w.tmin)}°C` : '–', w.tminLta != null ? `${signed(w.tmin - w.tminLta, n1)}° on average` : '')}${tile('Days over 38°C', n0(w.hotDays))}</div>` : ''}`;
   const o = c.outlook || {};
   const obar = (label, p, note) => p === '' || p == null ? '' : `<div class="rp-obar"><div class="row"><span>${label}</span><b>${Math.round(p)}% chance above median</b></div><div class="bar"><div style="width:${Math.max(0, Math.min(100, p))}%"></div></div>${note ? `<span class="rp-sub">${esc(note)}</span>` : ''}</div>`;
