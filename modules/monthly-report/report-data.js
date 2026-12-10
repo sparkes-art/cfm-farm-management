@@ -76,8 +76,10 @@ async function fetchAll(farm, season, month) {
   let prices = [];
   // Price series for: this season's contracts, contracts signed during the season (any crop
   // year, e.g. carry-over cotton) and the season's budgeted farming commodities
+  const winStart = (() => { const [y, m] = month.split('-').map(Number); const d = new Date(Date.UTC(y, m - 6, 1)); return d.toISOString().slice(0, 10); })();
+  const pStart = winStart < sStart ? winStart : sStart;
   const conDate = c => (c.contract_date || c.created_at || '').slice(0, 10);
-  const seasonCons = contracts.filter(c => c.crop_year === season || (conDate(c) >= sStart && conDate(c) <= mEnd));
+  const seasonCons = contracts.filter(c => c.crop_year === season || (conDate(c) >= (winStart < sStart ? winStart : sStart) && conDate(c) <= mEnd));
   const contractComms = [...new Set([...seasonCons.map(c => norm(c.commodity)),
     ...mgmtIncome.filter(i => i.section === 'farming').map(i => norm(i.name))])];
   const commIds = [...new Set([
@@ -85,7 +87,7 @@ async function fetchAll(farm, season, month) {
     ...seasonCons.map(c => c.commodity_id).filter(Boolean),
   ])];
   if (commIds.length) {
-    prices = await safe(dbSelect('market_prices', `commodity_id=in.(${commIds.join(',')})&price_date=gte.${sStart}&price_date=lte.${mEnd}&select=commodity_id,region,price_per_unit,price_date,unit,grade&order=price_date.asc&limit=5000`));
+    prices = await safe(dbSelect('market_prices', `commodity_id=in.(${commIds.join(',')})&price_date=gte.${pStart}&price_date=lte.${mEnd}&select=commodity_id,region,price_per_unit,price_date,unit,grade&order=price_date.asc&limit=5000`));
   }
   return { planEntries, sessions: sesInSeason, rows, mgmtIncome, mgmtTypes, contracts, invoices, obs, overrides, averages,
     extractionSites, meterReads, waterAccounts, waterUsage, stockItems, stockMoves, deliveryCosts, agroReports, commodities, prices,
@@ -360,7 +362,29 @@ function liveComments(D) {
 // ── Marketing ──────────────────────────────────────────────────────────────
 function marketing(D, farm, season, month, crops) {
   const mEnd = monthEnd(month);
-  const cons = D.contracts.filter(c => c.crop_year === season && (c.contract_date || c.created_at || '').slice(0, 10) <= mEnd);
+  // Chart window: the six months up to the end of the report month
+  const [wy, wm] = month.split('-').map(Number);
+  const winStart = new Date(Date.UTC(wy, wm - 6, 1)).toISOString().slice(0, 10);
+  const conDate = c => (c.contract_date || c.created_at || '').slice(0, 10);
+  const cons = D.contracts.filter(c => c.crop_year === season && conDate(c) <= mEnd);
+  const harvestYr = String(parseInt(season.slice(0, 4)) + 1);
+
+  // Daily price series for a commodity (this season's crop year where the feed has one;
+  // the farm's cotton region where set, else the region with most prices)
+  const seriesFor = (name, extraIds = []) => {
+    const comm = D.commodities.find(c => norm(c.name) === norm(name));
+    const ids = new Set([comm?.id, ...extraIds].filter(Boolean));
+    let ps = D.prices.filter(p => ids.has(p.commodity_id));
+    if (ps.some(p => String(p.grade || '') === harvestYr)) ps = ps.filter(p => String(p.grade || '') === harvestYr);
+    const pref = farm.settings?.cottonRegion;
+    const regions = {};
+    ps.forEach(p => { regions[p.region] = (regions[p.region] || 0) + 1; });
+    const region = (pref && regions[pref]) ? pref : Object.entries(regions).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const byDay = {};
+    ps.filter(p => p.region === region).forEach(p => { byDay[p.price_date] = num(p.price_per_unit); });
+    return { comm, region: region || null, series: Object.entries(byDay).sort().map(([d, v]) => ({ d, v })) };
+  };
+
   const comms = [...new Set([...cons.map(c => c.commodity), ...D.mgmtIncome.filter(i => i.section === 'farming').map(i => i.name)])].filter(Boolean);
   const rows = comms.map(name => {
     const k = norm(name);
@@ -370,44 +394,38 @@ function marketing(D, farm, season, month, crops) {
     const est = crops.filter(c => norm(c.commodity) === k || norm(c.crop) === k).reduce((t, c) => t + (c.estProd || 0), 0);
     const inc = D.mgmtIncome.find(i => i.section === 'farming' && norm(i.name) === k);
     const unit = cs[0]?.unit || (inc?.unit === 'bales' ? 'b' : inc?.unit) || '';
-    return { commodity: name, unit, est: est || null, contracted: qty, pct: est ? qty / est : null, avg: qty ? val / qty : null, uncontracted: est ? Math.max(0, est - qty) : null, budget: inc?.budget_price != null ? num(inc.budget_price) : null, contracts: cs };
-  }).filter(r => r.contracted || r.est);
-  const contractedPrev = cons.filter(c => (c.contract_date || c.created_at || '').slice(0, 10) <= monthEnd(prevMonth(month)));
-  // Daily price charts: any budgeted or contracted commodity with a price feed, not only ones
-  // with this season's contracts. Dots = every contract signed this season, whatever its crop year.
-  const sStart = seasonStart(season);
-  const signed = D.contracts.filter(c => { const d = (c.contract_date || c.created_at || '').slice(0, 10); return d >= sStart && d <= mEnd; });
+    const S = seriesFor(name, cs.map(c => c.commodity_id));
+    const last = S.series.filter(p => p.d <= mEnd).pop() || null;
+    return { commodity: name, unit, est: est || null, contracted: qty, pct: est ? qty / est : null, avg: qty ? val / qty : null,
+      uncontracted: est ? Math.max(0, est - qty) : null, budget: inc?.budget_price != null ? num(inc.budget_price) : null,
+      market: last ? last.v : null, marketDate: last ? last.d : null, marketRegion: S.region, contracts: cs };
+  }).filter(r => r.contracted || r.est || r.market != null);
+  const contractedPrev = cons.filter(c => conDate(c) <= monthEnd(prevMonth(month)));
+
+  // Charts: any budgeted or contracted commodity with a price feed. Window = last 6 months.
+  // Dots = every contract signed in the window, whatever its crop year (coloured by crop year).
+  const signed = D.contracts.filter(c => { const d = conDate(c); return d >= winStart && d <= mEnd; });
   const chartNames = [...new Set([...rows.map(r => r.commodity), ...signed.map(c => c.commodity)].filter(Boolean))];
   const charts = chartNames.map(name => {
     const k = norm(name);
-    const r = rows.find(x => norm(x.commodity) === k) || { commodity: name, unit: '', avg: null,
-      budget: (() => { const inc = D.mgmtIncome.find(i => i.section === 'farming' && norm(i.name) === k); return inc?.budget_price != null ? num(inc.budget_price) : null; })() };
+    const r = rows.find(x => norm(x.commodity) === k);
+    const inc = D.mgmtIncome.find(i => i.section === 'farming' && norm(i.name) === k);
     const dots = signed.filter(c => norm(c.commodity) === k);
-    const comm = D.commodities.find(c => norm(c.name) === k);
-    const ids = new Set([comm?.id, ...dots.map(c => c.commodity_id)].filter(Boolean));
-    let ps = D.prices.filter(p => ids.has(p.commodity_id));
-    // Cotton feed carries a price per crop year each day: keep this season's (2026-27 → 2027)
-    const harvestYr = String(parseInt(season.slice(0, 4)) + 1);
-    if (ps.some(p => String(p.grade || '') === harvestYr)) ps = ps.filter(p => String(p.grade || '') === harvestYr);
-    const cottonRegion = farm.settings?.cottonRegion;
-    const regions = {};
-    ps.forEach(p => { regions[p.region] = (regions[p.region] || 0) + 1; });
-    const region = (cottonRegion && regions[cottonRegion]) ? cottonRegion : Object.entries(regions).sort((a, b) => b[1] - a[1])[0]?.[0];
-    ps = ps.filter(p => p.region === region);
-    const byDay = {};
-    ps.forEach(p => { byDay[p.price_date] = num(p.price_per_unit); });
-    const unit = r.unit || dots[0]?.unit || (comm && /cotton/i.test(comm.name) ? 'b' : 't');
-    const avgSigned = dots.length ? dots.reduce((t, c) => t + num(c.quantity) * num(c.price_per_unit), 0) / Math.max(1, dots.reduce((t, c) => t + num(c.quantity), 0)) : null;
+    const S = seriesFor(name, dots.map(c => c.commodity_id));
+    const unit = r?.unit || dots[0]?.unit || (S.comm && /cotton/i.test(S.comm.name) ? 'b' : 't');
+    const cur = dots.filter(c => c.crop_year === season);
+    const avgCur = cur.length ? cur.reduce((t, c) => t + num(c.quantity) * num(c.price_per_unit), 0) / Math.max(1, cur.reduce((t, c) => t + num(c.quantity), 0)) : null;
     return {
-      commodity: r.commodity, unit: unit === 'bales' ? 'b' : unit, region: region || null,
-      series: Object.entries(byDay).sort().map(([d, v]) => ({ d, v })),
-      contracts: dots.map(c => ({ d: (c.contract_date || c.created_at || '').slice(0, 10), q: num(c.quantity), p: num(c.price_per_unit), cy: c.crop_year !== season ? c.crop_year : null })),
-      avg: r.avg ?? avgSigned, budget: r.budget,
+      commodity: name, unit: unit === 'bales' ? 'b' : unit, region: S.region,
+      series: S.series.filter(p => p.d >= winStart && p.d <= mEnd),
+      contracts: dots.map(c => ({ d: conDate(c), q: num(c.quantity), p: num(c.price_per_unit), cy: c.crop_year || null })),
+      season, avg: r?.avg ?? avgCur, budget: r?.budget ?? (inc?.budget_price != null ? num(inc.budget_price) : null),
     };
   }).filter(ch => ch.series.length > 1)
     .sort((a, b) => (b.contracts.length > 0) - (a.contracts.length > 0) || b.series.length - a.series.length)
     .slice(0, 2);
-  return { rows: rows.map(({ contracts, ...x }) => x), charts, contractedQtyPrev: Object.fromEntries(rows.map(r => [r.commodity, contractedPrev.filter(c => norm(c.commodity) === norm(r.commodity)).reduce((t, c) => t + num(c.quantity), 0)])) };
+  return { rows: rows.map(({ contracts, ...x }) => x), charts, winStart,
+    contractedQtyPrev: Object.fromEntries(rows.map(r => [r.commodity, contractedPrev.filter(c => norm(c.commodity) === norm(r.commodity)).reduce((t, c) => t + num(c.quantity), 0)])) };
 }
 
 // ── What changed this month ────────────────────────────────────────────────

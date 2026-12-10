@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1797000000000';
+import { monthLabel, monthShort } from './report-data.js?v=1797010000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -106,6 +106,14 @@ ${line('a', 'stroke="#2F6B4F" stroke-width="2.2" stroke-linejoin="round"')}
 <g font-family="Inter, Arial, sans-serif" font-size="10.5">${ends}</g></svg>`;
 }
 
+// Contract dots coloured by crop year: this season gold, earlier years blue then grey, later teal
+const cyColor = (cy, season) => {
+  if (!cy || cy === season) return { fill: '#D4A24C', stroke: '#5C3D0A' };
+  const d = parseInt(cy) - parseInt(season);
+  if (d === -1) return { fill: '#5B84C4', stroke: '#24406E' };
+  if (d < -1) return { fill: '#A3ACBA', stroke: '#5A6372' };
+  return { fill: '#3FA79A', stroke: '#1E5F57' };
+};
 function priceChart(ch, W = 497, H = 190) {
   const x0 = 44, x1 = W - 51, y0 = 12, y1 = H - 34;
   const pts = ch.series;
@@ -152,7 +160,7 @@ function priceChart(ch, W = 497, H = 190) {
   ch.contracts.forEach(c => {
     if (!c.d) return;
     const r = 4 + Math.sqrt(c.q) / 6;
-    g.push(`<circle cx="${X(c.d).toFixed(1)}" cy="${Y(c.p).toFixed(1)}" r="${Math.min(14, r).toFixed(1)}" fill="${c.cy ? '#FFFFFF' : '#D4A24C'}" stroke="${c.cy ? '#B07D20' : '#5C3D0A'}" stroke-width="${c.cy ? 2 : 1.2}"/><text x="${X(c.d).toFixed(1)}" y="${(Y(c.p) + Math.min(14, r) + 13).toFixed(1)}" text-anchor="middle" fill="#3D2806">${n0(c.q)} ${esc(ch.unit)}</text>`);
+    g.push(`<circle cx="${X(c.d).toFixed(1)}" cy="${Y(c.p).toFixed(1)}" r="${Math.min(14, r).toFixed(1)}" fill="${cyColor(c.cy, ch.season).fill}" stroke="${cyColor(c.cy, ch.season).stroke}" stroke-width="1.2"/><text x="${X(c.d).toFixed(1)}" y="${(Y(c.p) + Math.min(14, r) + 13).toFixed(1)}" text-anchor="middle" fill="#3D2806">${n0(c.q)} ${esc(ch.unit)}</text>`);
   });
   const aria = `${ch.commodity} daily market price with our ${ch.contracts.length} contracts${ch.avg ? `, average contract price ${Math.round(ch.avg)}` : ''}${ch.budget ? `, budget ${Math.round(ch.budget)}` : ''}`;
   return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}"><g font-family="Inter, Arial, sans-serif" font-size="11" fill="#4A5568">${g.join('')}</g></svg>`;
@@ -202,7 +210,7 @@ ${changesTable(data.changes, month)}
 <table class="rp-t"><thead><tr><th scope="col" style="width:28%">Rainfall (mm)</th><th scope="col" class="r" style="width:18%">This year</th><th scope="col" class="r" style="width:18%">Long-term avg</th><th scope="col" class="r" style="width:18%">Last year</th><th scope="col" class="r" style="width:18%">vs average</th></tr></thead>
 <tbody><tr><th scope="row">${monthShort(month)}</th><td class="r">${n0(w.month.rain)}</td><td class="r">${n0(w.month.lta)}</td><td class="r">${n0(w.month.last)}</td><td class="r">${pct(w.month.rain, w.month.lta)}</td></tr>
 <tr><th scope="row">Season to date (from 1 Jul)</th><td class="r">${n0(w.season.rain)}</td><td class="r">${n0(w.season.lta)}</td><td class="r">${n0(w.season.last)}</td><td class="r">${pct(w.season.rain, w.season.lta)}</td></tr></tbody></table>
-<figure style="margin:0;display:flex;flex-direction:column;gap:6px"><figcaption class="rp-note">Rainfall this season (mm). Bars: month, this year (dark) vs long-term average (light). Lines: season to date, this year (green) vs long-term average (dashed), totals at right.</figcaption>${rainChart(w.chart)}</figure>
+<figure style="margin:0;display:flex;flex-direction:column;gap:6px">${rainChart(w.chart)}<div class="rp-legend" style="margin-top:0"><span><span style="width:10px;height:10px;background:#1A2535"></span>Month, this year</span><span><span style="width:10px;height:10px;background:#B8C9BE"></span>Month, average</span><span><span style="width:16px;height:2px;background:#2F6B4F"></span>Season to date</span><span><span style="width:16px;border-top:2px dashed #6B7686"></span>Average to date</span></div></figure>
 ${w.hasObs ? `<h2 class="rp-h2 gap">Weather</h2><div class="rp-tiles">${tile('Rain days', n0(w.rainDays))}${tile('Avg max', w.tmax != null ? `${n1(w.tmax)}°C` : '–', w.tmaxLta != null ? `${signed(w.tmax - w.tmaxLta, n1)}° on average` : '')}${tile('Avg min', w.tmin != null ? `${n1(w.tmin)}°C` : '–', w.tminLta != null ? `${signed(w.tmin - w.tminLta, n1)}° on average` : '')}${tile('Days over 38°C', n0(w.hotDays))}</div>` : ''}`;
   const o = c.outlook || {};
   const isEc = /ecmwf/i.test(o.source || '') || (o.tmean !== undefined && o.tmean !== '' && o.tmean !== null && !/bom|bureau/i.test(o.source || ''));
@@ -269,13 +277,17 @@ ${data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? '' : 
   // 5 · Marketing
   const mk = data.marketing;
   if (on(c, 'marketing') && (mk.rows.length || mk.charts.length)) {
-    const tbl = `<table class="rp-t"><thead><tr><th scope="col" style="width:20%">Commodity</th><th scope="col" class="r" style="width:16%">Est. production</th><th scope="col" class="r" style="width:16%">Contracted</th><th scope="col" class="r" style="width:12%">% contracted</th><th scope="col" class="r" style="width:18%">Avg contract price</th><th scope="col" class="r" style="width:18%">Uncontracted</th></tr></thead>
-<tbody>${mk.rows.map(r => `<tr><th scope="row">${esc(r.commodity)}</th><td class="r">${r.est != null ? `${n0(r.est)} ${esc(r.unit)}` : '–'}</td><td class="r">${n0(r.contracted)} ${esc(r.unit)}</td><td class="r">${r.pct != null ? Math.round(r.pct * 100) + '%' : '–'}</td><td class="r">${r.avg != null ? `$${n0(r.avg)}/${esc(r.unit)}` : '–'}</td><td class="r">${r.uncontracted != null ? `${n0(r.uncontracted)} ${esc(r.unit)}` : '–'}</td></tr>`).join('')}</tbody></table>`;
+    const pr = (v, u) => v != null ? `$${n0(v)}/${esc(u)}` : '–';
+    const vb = (a, b) => { if (a == null || !b) return '–'; const d = a - b, pc = Math.round(d / b * 100); return `<span style="color:${d >= 0 ? '#2F6B4F' : '#B4432F'};font-weight:600">${d >= 0 ? '+' : '−'}$${n0(Math.abs(d))} (${d >= 0 ? '+' : '−'}${Math.abs(pc)}%)</span>`; };
+    const tbl = `<table class="rp-t"><thead><tr><th scope="col" style="width:14%">Commodity</th><th scope="col" class="r" style="width:10%">Est. production</th><th scope="col" class="r" style="width:10%">Contracted</th><th scope="col" class="r" style="width:8%">% contracted</th><th scope="col" class="r" style="width:10%">Uncontracted</th><th scope="col" class="r" style="width:10%">Avg contract</th><th scope="col" class="r" style="width:10%">Budget price</th><th scope="col" class="r" style="width:12%">Market now</th><th scope="col" class="r" style="width:16%">Market vs budget</th></tr></thead>
+<tbody>${mk.rows.map(r => `<tr><th scope="row">${esc(r.commodity)}</th><td class="r">${r.est != null ? `${n0(r.est)} ${esc(r.unit)}` : '–'}</td><td class="r">${n0(r.contracted)} ${esc(r.unit)}</td><td class="r">${r.pct != null ? Math.round(r.pct * 100) + '%' : '–'}</td><td class="r">${r.uncontracted != null ? `${n0(r.uncontracted)} ${esc(r.unit)}` : '–'}</td><td class="r">${pr(r.avg, r.unit)}</td><td class="r">${pr(r.budget, r.unit)}</td><td class="r">${pr(r.market, r.unit)}${r.marketDate ? `<div class="rp-sub">${fmtDate(r.marketDate)}</div>` : ''}</td><td class="r">${vb(r.market, r.budget)}</td></tr>`).join('')}</tbody></table>`;
     const tblOut = mk.rows.length ? tbl : '';
     const charts = mk.charts.filter(ch => ch.series.length || ch.contracts.length);
-    const chartsHtml = charts.length ? `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px">${charts.map(ch => `<figure style="margin:0;display:flex;flex-direction:column;gap:4px"><figcaption style="font-size:13px;font-weight:600">${esc(ch.commodity)}: daily price ($/${esc(ch.unit)}), our contracts${ch.budget ? ' and budget' : ''}</figcaption>${priceChart(ch)}</figure>`).join('')}</div>
-<div class="rp-legend"><span><span style="width:16px;height:2px;background:#1A2535"></span>Daily market price</span><span><span style="width:10px;height:10px;border-radius:50%;background:#D4A24C;border:1px solid #5C3D0A"></span>Our contracts, sized by volume</span><span><span style="width:16px;border-top:2px dashed #2F6B4F"></span>Our average contract price</span><span><span style="width:16px;border-top:2px dotted #7A3E9D"></span>Budget price</span>${charts.some(ch => ch.contracts.some(c => c.cy)) ? `<span><span style="width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid #B07D20;box-sizing:border-box"></span>Contract for an earlier crop year</span>` : ''}</div>` : '';
-    page(`<h2 class="rp-h2">Marketing</h2>${c.marketing?.text ? `<div style="max-width:900px">${para(c.marketing.text)}</div>` : ''}${tblOut}${chartsHtml}<p class="rp-note">Contracts from the Outputs module; budget prices from the Management Report; daily prices from the system’s price feeds${charts.some(ch => ch.region) ? ` (${esc([...new Set(charts.map(ch => ch.region).filter(Boolean))].join(', '))})` : ''}; production estimates from the cropping reforecast.</p>`);
+    const chartsHtml = charts.length ? `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px">${charts.map(ch => `<figure style="margin:0;display:flex;flex-direction:column;gap:4px"><figcaption style="font-size:13px;font-weight:600">${esc(ch.commodity)}: daily price ($/${esc(ch.unit)}), last 6 months, with our contracts${ch.budget ? ' and budget' : ''}</figcaption>${priceChart(ch)}</figure>`).join('')}</div>
+<div class="rp-legend"><span><span style="width:16px;height:2px;background:#1A2535"></span>Daily market price</span>${(() => { const yrs = [...new Set(charts.flatMap(ch => ch.contracts.map(c => c.cy || ch.season)))].sort();
+  const season = charts[0]?.season;
+  return (yrs.length ? yrs : [season]).map(y => { const col = cyColor(y, season); return `<span><span style="width:10px;height:10px;border-radius:50%;background:${col.fill};border:1px solid ${col.stroke}"></span>${esc(y || '')} contracts</span>`; }).join(''); })()}<span><span style="width:16px;border-top:2px dashed #2F6B4F"></span>Our average contract price</span><span><span style="width:16px;border-top:2px dotted #7A3E9D"></span>Budget price</span></div>` : '';
+    page(`<h2 class="rp-h2">Marketing</h2>${c.marketing?.text ? `<div style="max-width:900px">${para(c.marketing.text)}</div>` : ''}${tblOut}${chartsHtml}<p class="rp-note">Contracts from the Outputs module; budget prices from the Management Report; daily prices from the system’s price feeds${charts.some(ch => ch.region) ? ` (${esc([...new Set(charts.map(ch => ch.region).filter(Boolean))].join(', '))})` : ''}; production estimates from the cropping reforecast. Market now is the latest daily price up to ${fmtDate(monthEndOf(month))}.</p>`);
   }
 
   // 6 · Other updates & photos
