@@ -10,8 +10,8 @@
 import { dbSelect, dbInsert, dbUpdate, uploadFile, subscribeTable } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, getActiveSeason, getSession, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast } from '../../js/ui.js?v=1794969436166';
-import { buildReportData, monthLabel, monthShort, seasonMonths } from './report-data.js?v=1797030000000';
-import { renderPages, printDocument, PAGE_CSS } from './report-pages.js?v=1797040000000';
+import { buildReportData, monthLabel, monthShort, seasonMonths } from './report-data.js?v=1797050000000';
+import { renderPages, printDocument, PAGE_CSS } from './report-pages.js?v=1797050000000';
 
 const SECTIONS = [
   { key: 'summary',   label: 'Summary & what changed', needs: c => !c.summary?.text },
@@ -26,6 +26,7 @@ const SECTIONS = [
   { key: 'marketing', label: 'Marketing' },
   { key: 'other',     label: 'Other updates & coming up', needs: c => !c.other?.text },
   { key: 'photos',    label: 'Photos' },
+  { key: 'snapshot',  label: 'Management report snapshot' },
 ];
 
 let _el = null, _subs = [], _month = null, _report = null, _content = {}, _data = null, _section = 'summary', _view = 'edit';
@@ -237,6 +238,12 @@ function _drawSection(write) {
     case 'other':
       body = area('other', 'text', 'Other updates', 'Infrastructure, staff, wet season preparation…', 4) + area('other', 'next', 'Coming up next month', 'Main jobs planned for next month.', 3);
       break;
+    case 'snapshot': {
+      const sn = d.snapshot;
+      const m = v => v == null ? '–' : '$' + n0(v);
+      body = sysCard('Farming income from the Management Report and crop plan', sn?.rows?.length ? `<table class="mr-t"><thead><tr><th>Commodity</th><th class="r">Budget</th><th class="r">Forecast</th><th class="r">Invoiced to date</th></tr></thead><tbody>${sn.rows.map(r => `<tr><td>${esc(r.name)}</td><td class="r">${m(r.budget)}</td><td class="r">${r.forecast != null ? m(r.forecast) : r.live ? m(r.budget) + ' <span style="color:#8a94a6">(budget)</span>' : '–'}</td><td class="r">${m(r.invoiced)}</td></tr>`).join('')}<tr style="font-weight:700"><td>Total</td><td class="r">${m(sn.total.budget)}</td><td class="r">${m(sn.total.forecast)}</td><td class="r">${m(sn.total.invoiced)}</td></tr></tbody></table>` : '<p class="mr-empty">No farming income set up in the Management Report for this season. The page is left out.</p>')
+        + area('snapshot', 'text', 'Commentary (optional)', 'e.g. forecast is below budget because cotton area moved to Cavalcade.', 3);
+      break; }
     case 'photos': {
       const items = _content.photos?.items || [];
       body = `<p class="mr-help">Up to four photos print on the last page, with their captions.</p><div class="mr-photos">${[0, 1, 2, 3].map(i => _photoCard(i, items[i], write)).join('')}</div>`;

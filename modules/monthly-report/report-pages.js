@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1797030000000';
+import { monthLabel, monthShort } from './report-data.js?v=1797050000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -307,6 +307,20 @@ ${data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? '' : 
   const photoH = ph.length <= 2 ? 250 : 150;
   const photoBlock = ph.length ? `<h2 class="rp-h2">Photos</h2><div style="display:grid;grid-template-columns:${ph.length <= 2 ? '1fr' : 'repeat(2,minmax(0,1fr))'};gap:14px">${ph.map(p => `<div class="rp-photo"><img src="${esc(p.url)}" alt="${esc(p.caption || 'Photo')}" style="height:${photoH}px">${p.caption ? `<span>${esc(p.caption)}</span>` : ''}</div>`).join('')}</div>` : '';
   if (other || photoBlock) page(cols(other, photoBlock));
+
+  // 7 · Management report snapshot (last page)
+  const sn = data.snapshot;
+  if (on(c, 'snapshot') && sn?.rows?.length) {
+    const vr = (a, b) => { if (a == null || !b) return '–'; const d = a - b; if (Math.abs(d) < 500) return '<span style="color:#4A5568">On budget</span>'; return `<span style="color:${d >= 0 ? '#2F6B4F' : '#B4432F'};font-weight:600">${d >= 0 ? '+' : '−'}${money(Math.abs(d))} (${d >= 0 ? '+' : '−'}${Math.abs(Math.round(d / b * 100))}%)</span>`; };
+    const pc = (a, b) => b ? `${Math.round(a / b * 100)}%` : '–';
+    const T = sn.total;
+    const tbl = `<table class="rp-t"><thead><tr><th scope="col" style="width:26%">Farming income · ${esc(data.season)}</th><th scope="col" class="r" style="width:14%">Budget</th><th scope="col" class="r" style="width:14%">Forecast</th><th scope="col" class="r" style="width:18%">Forecast vs budget</th><th scope="col" class="r" style="width:14%">Invoiced to ${monthShort(month)}</th><th scope="col" class="r" style="width:14%">% of forecast</th></tr></thead>
+<tbody>${sn.rows.map(r => `<tr><th scope="row">${esc(r.name)}${r.live ? '<div class="rp-sub">forecast = budget</div>' : r.forecast == null ? '<div class="rp-sub">not in crop plan</div>' : ''}</th><td class="r">${money(r.budget)}</td><td class="r">${r.forecast != null ? money(r.forecast) : r.live ? money(r.budget) : '–'}</td><td class="r">${r.forecast != null ? vr(r.forecast, r.budget) : '–'}</td><td class="r">${money(r.invoiced)}</td><td class="r">${pc(r.invoiced, r.forecast ?? r.budget)}</td></tr>`).join('')}</tbody>
+<tfoot><tr><th scope="row">Total</th><td class="r">${money(T.budget)}</td><td class="r">${money(T.forecast)}</td><td class="r">${vr(T.forecast, T.budget)}</td><td class="r">${money(T.invoiced)}</td><td class="r">${pc(T.invoiced, T.forecast)}</td></tr></tfoot></table>`;
+    page(`<h2 class="rp-h2">Management report snapshot</h2>${para(c.snapshot?.text)}
+<div class="rp-tiles" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:6px">${tile('Budget', money(T.budget), 'farming income, as approved', 'dark')}${tile('Forecast', money(T.forecast), `${T.forecast >= T.budget ? '+' : '−'}${money(Math.abs(T.forecast - T.budget))} vs budget`, 'green')}${tile('Invoiced to date', money(T.invoiced), `${pc(T.invoiced, T.forecast)} of forecast`)}</div>
+${tbl}<p class="rp-note">Budget from the Management Report. Forecast is the crop plan (planted area where planted, otherwise plan, less area taken out) × reforecast or budget yield × budget price; livestock carries its budget. Invoiced is sales invoices for ${esc(data.season)} dated to ${fmtDate(monthEndOf(month))}.</p>`);
+  }
 
   const total = pages.length;
   return pages.map((p, i) => `<section class="rp-page" data-page="${i + 1}">${p.cover ? '' : head}${p.body}<div class="rp-foot"><span>${esc(farm.name)} · Monthly report · ${M}</span><span>Page ${i + 1} of ${total}</span></div></section>`);

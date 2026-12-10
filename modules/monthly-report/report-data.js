@@ -359,6 +359,48 @@ function liveComments(D) {
   }));
 }
 
+
+// ── Management report snapshot: farming income by commodity ───────────────
+// Budget  = Management Report crop types (area × yield, or production override) × budget price;
+//           livestock lines: head × kg × $/kg.
+// Forecast = crop plan forecast production (same basis as the cropping table) × budget price;
+//           livestock has no forecast, so its budget is carried.
+// Invoiced = sales invoices for the commodity and season, dated up to the end of the month.
+function snapshot(D, season, month, crops) {
+  const mEnd = monthEnd(month);
+  const liveIds = new Set(liveRows(D).map(r => r.id));
+  const firstDesc = inv => {
+    let b = inv.batches; if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = null; } }
+    return (Array.isArray(b) ? b : []).flatMap(x => x.lines || []).find(l => l.type === 'income' && l.description)?.description
+      || (inv.line_items || [])[0]?.commodity || '';
+  };
+  const rows = D.mgmtIncome.filter(i => i.section === 'farming').map(inc => {
+    const types = D.mgmtTypes.filter(t => t.income_id === inc.id);
+    const price = num(inc.budget_price);
+    const live = liveIds.has(inc.id);
+    let budget, forecast = null, hasPlan = false;
+    if (live) {
+      budget = types.reduce((t, x) => t + num(x.budget_units) * num(x.budget_yield) * num(x.price_override), 0);
+    } else {
+      const prod = types.reduce((t, x) => t + (num(x.budget_production) || num(x.area_ha) * num(x.budget_yield)), 0);
+      budget = prod * price;
+      const fcProd = types.filter(x => !x.expected_month).reduce((t, x) => {
+        const c = crops.find(cr => norm(cr.crop) === norm(x.crop_type));
+        if (c) hasPlan = true;
+        return t + (c?.estProd || 0);
+      }, 0);
+      forecast = hasPlan ? fcProd * price : null;
+    }
+    const invoiced = D.invoices.filter(inv => inv.season === season && norm(firstDesc(inv)) === norm(inc.name)
+      && ((inv.left_farm_date || inv.invoice_date || '').slice(0, 10) <= mEnd))
+      .reduce((t, inv) => t + num(inv.gross_amount) + num(inv.total_quality_adj), 0);
+    return { name: inc.name, live, budget, forecast, invoiced };
+  }).filter(r => r.budget || r.forecast || r.invoiced)
+    .sort((a, b) => (b.forecast ?? b.budget) - (a.forecast ?? a.budget));
+  const tot = rows.reduce((t, r) => ({ budget: t.budget + r.budget, forecast: t.forecast + (r.forecast ?? r.budget), invoiced: t.invoiced + r.invoiced }), { budget: 0, forecast: 0, invoiced: 0 });
+  return { rows, total: tot };
+}
+
 // ── Marketing ──────────────────────────────────────────────────────────────
 function marketing(D, farm, season, month, crops) {
   const mEnd = monthEnd(month);
@@ -490,6 +532,7 @@ export async function buildReportData(farm, season, month, content = {}) {
     liveComments: liveComments(D),
   };
   cur.marketing = marketing(D, farm, season, month, crops);
+  cur.snapshot = snapshot(D, season, month, crops);
   const prevInputsV = cur.inputs.reduce((t, i) => t + i.onHandPrevV, 0);
   const prevWater = water(D, pm).used;
   const prevLive = cur.livestock ? cur.livestock.total.opening : null;
