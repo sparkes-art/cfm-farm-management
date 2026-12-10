@@ -375,14 +375,29 @@ function marketing(D, farm, season, month, crops) {
     const comm = D.commodities.find(c => norm(c.name) === norm(name));
     const ids = new Set([comm?.id, ...extraIds].filter(Boolean));
     let ps = D.prices.filter(p => ids.has(p.commodity_id));
-    if (ps.some(p => String(p.grade || '') === harvestYr)) ps = ps.filter(p => String(p.grade || '') === harvestYr);
     const pref = farm.settings?.cottonRegion;
     const regions = {};
     ps.forEach(p => { regions[p.region] = (regions[p.region] || 0) + 1; });
     const region = (pref && regions[pref]) ? pref : Object.entries(regions).sort((a, b) => b[1] - a[1])[0]?.[0];
-    const byDay = {};
-    ps.filter(p => p.region === region).forEach(p => { byDay[p.price_date] = num(p.price_per_unit); });
-    return { comm, region: region || null, series: Object.entries(byDay).sort().map(([d, v]) => ({ d, v })) };
+    ps = ps.filter(p => p.region === region);
+    // Feeds that quote several crop years a day (cotton): use this season's crop year; on days
+    // before it was quoted, use the nearest crop year quoted that day (noted on the page)
+    const graded = ps.some(p => /^\d{4}$/.test(String(p.grade || '')));
+    const byDay = {}, used = new Set();
+    let seasonFrom = null;
+    if (graded) {
+      const days = {};
+      ps.forEach(p => { (days[p.price_date] ||= []).push(p); });
+      Object.entries(days).forEach(([d, list]) => {
+        const exact = list.find(p => String(p.grade) === harvestYr);
+        const pick = exact || list.filter(p => /^\d{4}$/.test(String(p.grade || ''))).sort((a, b) => Math.abs(+a.grade - +harvestYr) - Math.abs(+b.grade - +harvestYr) || +b.grade - +a.grade)[0] || list[0];
+        byDay[d] = { v: num(pick.price_per_unit), fb: !exact };
+        if (exact) { if (!seasonFrom || d < seasonFrom) seasonFrom = d; } else if (pick.grade) used.add(String(pick.grade));
+      });
+    } else ps.forEach(p => { byDay[p.price_date] = { v: num(p.price_per_unit), fb: false }; });
+    const yr = g => `${+g - 1}-${String(g).slice(2)}`;
+    return { comm, region: region || null, series: Object.entries(byDay).sort().map(([d, o]) => ({ d, v: o.v, fb: o.fb })),
+      fallbackYears: [...used].sort().map(yr), seasonFrom, cropYear: yr(harvestYr) };
   };
 
   const comms = [...new Set([...cons.map(c => c.commodity), ...D.mgmtIncome.filter(i => i.section === 'farming').map(i => i.name)])].filter(Boolean);
@@ -416,7 +431,9 @@ function marketing(D, farm, season, month, crops) {
     const cur = dots.filter(c => c.crop_year === season);
     const avgCur = cur.length ? cur.reduce((t, c) => t + num(c.quantity) * num(c.price_per_unit), 0) / Math.max(1, cur.reduce((t, c) => t + num(c.quantity), 0)) : null;
     return {
-      commodity: name, unit: unit === 'bales' ? 'b' : unit, region: S.region,
+      commodity: name, unit: unit === 'bales' ? 'b' : unit, region: S.region, from: winStart, to: mEnd,
+      fallbackYears: S.fallbackYears.length && S.series.some(p => p.d >= winStart && p.d < (S.seasonFrom || '9999')) ? S.fallbackYears : [],
+      seasonFrom: S.seasonFrom, cropYear: S.cropYear,
       series: S.series.filter(p => p.d >= winStart && p.d <= mEnd),
       contracts: dots.map(c => ({ d: conDate(c), q: num(c.quantity), p: num(c.price_per_unit), cy: c.crop_year || null })),
       season, avg: r?.avg ?? avgCur, budget: r?.budget ?? (inc?.budget_price != null ? num(inc.budget_price) : null),

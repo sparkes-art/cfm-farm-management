@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1797010000000';
+import { monthLabel, monthShort } from './report-data.js?v=1797020000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -124,7 +124,9 @@ function priceChart(ch, W = 497, H = 190) {
   const step = Math.pow(10, Math.floor(Math.log10((hi - lo) / 3)));
   const tick = [1, 2, 5, 10].map(m => m * step).find(s => (hi - lo) / s <= 5) || step * 10;
   const dates = [...pts.map(p => p.d), ...ch.contracts.map(c => c.d)].filter(Boolean).sort();
-  const d0 = new Date(dates[0] + 'T00:00:00').getTime(), d1 = Math.max(d0 + 864e5, new Date(dates[dates.length - 1] + 'T00:00:00').getTime());
+  // Fixed window (six months to the report month end) when given, so the axis doesn't shrink to the data
+  const d0 = new Date((ch.from || dates[0]) + 'T00:00:00').getTime();
+  const d1 = Math.max(d0 + 864e5, new Date((ch.to || dates[dates.length - 1]) + 'T00:00:00').getTime());
   const X = d => x0 + (x1 - x0) * (new Date(d + 'T00:00:00').getTime() - d0) / (d1 - d0);
   const Y = v => y1 - (y1 - y0) * (v - lo) / (hi - lo);
   const g = [];
@@ -153,7 +155,10 @@ function priceChart(ch, W = 497, H = 190) {
   if (ch.avg) g.push(`<line x1="${x0}" y1="${Y(ch.avg).toFixed(1)}" x2="${x1}" y2="${Y(ch.avg).toFixed(1)}" stroke="#2F6B4F" stroke-width="1.5" stroke-dasharray="5 4"/>${lbl(ch.avg, -5, '#2F6B4F', `Our average $${Math.round(ch.avg)}`)}`);
   if (ch.budget) g.push(`<line x1="${x0}" y1="${Y(ch.budget).toFixed(1)}" x2="${x1}" y2="${Y(ch.budget).toFixed(1)}" stroke="#7A3E9D" stroke-width="1.5" stroke-dasharray="1.5 3.5" stroke-linecap="round"/>${lbl(ch.budget, 14, '#7A3E9D', `Budget $${Math.round(ch.budget)}`)}`);
   if (pts.length > 1) {
-    g.push(`<polyline points="${pts.map(p => `${X(p.d).toFixed(1)},${Y(p.v).toFixed(1)}`).join(' ')}" fill="none" stroke="#1A2535" stroke-width="1.6"/>`);
+    // Earlier crop-year stretch (before this season's crop was quoted): lighter dashed line
+    const fb = pts.filter(p => p.fb), cur = pts.filter(p => !p.fb);
+    if (fb.length > 1) g.push(`<polyline points="${fb.map(p => `${X(p.d).toFixed(1)},${Y(p.v).toFixed(1)}`).join(' ')}" fill="none" stroke="#8A94A6" stroke-width="1.4" stroke-dasharray="4 3"/>`);
+    if (cur.length > 1) g.push(`<polyline points="${cur.map(p => `${X(p.d).toFixed(1)},${Y(p.v).toFixed(1)}`).join(' ')}" fill="none" stroke="#1A2535" stroke-width="1.6"/>`);
     const last = pts[pts.length - 1];
     g.push(`<circle cx="${X(last.d).toFixed(1)}" cy="${Y(last.v).toFixed(1)}" r="3" fill="#1A2535"/><text x="${(X(last.d) + 6).toFixed(1)}" y="${(Y(last.v) + 4).toFixed(1)}" fill="#1A2535" font-weight="600">$${Math.round(last.v)}</text>`);
   }
@@ -284,10 +289,10 @@ ${data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? '' : 
     const tblOut = mk.rows.length ? tbl : '';
     const charts = mk.charts.filter(ch => ch.series.length || ch.contracts.length);
     const chartsHtml = charts.length ? `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px">${charts.map(ch => `<figure style="margin:0;display:flex;flex-direction:column;gap:4px"><figcaption style="font-size:13px;font-weight:600">${esc(ch.commodity)}: daily price ($/${esc(ch.unit)}), last 6 months, with our contracts${ch.budget ? ' and budget' : ''}</figcaption>${priceChart(ch)}</figure>`).join('')}</div>
-<div class="rp-legend"><span><span style="width:16px;height:2px;background:#1A2535"></span>Daily market price</span>${(() => { const yrs = [...new Set(charts.flatMap(ch => ch.contracts.map(c => c.cy || ch.season)))].sort();
+<div class="rp-legend"><span><span style="width:16px;height:2px;background:#1A2535"></span>Daily market price</span>${charts.some(ch => ch.series.some(p => p.fb)) ? `<span><span style="width:16px;border-top:2px dashed #8A94A6"></span>Earlier crop year's price</span>` : ''}${(() => { const yrs = [...new Set(charts.flatMap(ch => ch.contracts.map(c => c.cy || ch.season)))].sort();
   const season = charts[0]?.season;
   return (yrs.length ? yrs : [season]).map(y => { const col = cyColor(y, season); return `<span><span style="width:10px;height:10px;border-radius:50%;background:${col.fill};border:1px solid ${col.stroke}"></span>${esc(y || '')} contracts</span>`; }).join(''); })()}<span><span style="width:16px;border-top:2px dashed #2F6B4F"></span>Our average contract price</span><span><span style="width:16px;border-top:2px dotted #7A3E9D"></span>Budget price</span></div>` : '';
-    page(`<h2 class="rp-h2">Marketing</h2>${c.marketing?.text ? `<div style="max-width:900px">${para(c.marketing.text)}</div>` : ''}${tblOut}${chartsHtml}<p class="rp-note">Contracts from the Outputs module; budget prices from the Management Report; daily prices from the system’s price feeds${charts.some(ch => ch.region) ? ` (${esc([...new Set(charts.map(ch => ch.region).filter(Boolean))].join(', '))})` : ''}; production estimates from the cropping reforecast. Market now is the latest daily price up to ${fmtDate(monthEndOf(month))}.</p>`);
+    page(`<h2 class="rp-h2">Marketing</h2>${c.marketing?.text ? `<div style="max-width:900px">${para(c.marketing.text)}</div>` : ''}${tblOut}${chartsHtml}<p class="rp-note">Contracts from the Outputs module; budget prices from the Management Report; daily prices from the system’s price feeds${charts.some(ch => ch.region) ? ` (${esc([...new Set(charts.map(ch => ch.region).filter(Boolean))].join(', '))})` : ''}; production estimates from the cropping reforecast. Market now is the latest daily price up to ${fmtDate(monthEndOf(month))}.${charts.filter(ch => ch.fallbackYears?.length).map(ch => ` ${esc(ch.commodity)} prices before ${fmtDate(ch.seasonFrom)} are for the ${esc(ch.fallbackYears.join(' / '))} crop, as the ${esc(ch.cropYear)} crop wasn't quoted yet.`).join('')}</p>`);
   }
 
   // 6 · Other updates & photos
