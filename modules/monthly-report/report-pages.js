@@ -51,7 +51,7 @@ export const PAGE_CSS = `
 .rp-agro{display:flex;flex-direction:column;gap:8px;background:#F4F6F2;border-radius:6px;padding:12px 14px}
 .rp-agro .t{font-size:13px;line-height:1.5}
 .rp-agro .w{font-size:12px;color:#4A5568}
-.rp-econ-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 28px}.rp-econ{display:flex;flex-direction:column;gap:6px;min-width:0}.rp-econ-h{display:flex;align-items:baseline;justify-content:space-between;gap:10px;border-bottom:2px solid #1A2535;padding-bottom:4px}.rp-econ-h b{font-size:14px}.rp-econ-h span{font-size:10.5px;color:#6B7686}.rp-econ .rp-t th,.rp-econ .rp-t td{font-size:11.5px;padding:3px 7px}.rp-econ .rp-sub{display:inline;margin-left:4px}.rp-econ-tot th,.rp-econ-tot td{font-weight:700;border-top:1.5px solid #1A2535}
+.rp-econ-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 28px}.rp-econ{display:flex;flex-direction:column;gap:6px;min-width:0}.rp-econ-h{display:flex;align-items:baseline;justify-content:space-between;gap:10px;border-bottom:2px solid #1A2535;padding-bottom:4px}.rp-econ-h b{font-size:14px}.rp-econ-h span{font-size:10.5px;color:#6B7686}.rp-econ .rp-t th,.rp-econ .rp-t td{font-size:11.5px;padding:3px 7px}.rp-econ thead th{white-space:nowrap;font-size:10.5px}.rp-econ .rp-sub{display:inline;margin-left:4px}.rp-econ-tot th,.rp-econ-tot td{font-weight:700;border-top:1.5px solid #1A2535}
 .rp-bom{display:flex;flex-direction:column;gap:3px;margin-top:8px;padding:8px 10px;border-left:3px solid #8A94A6;background:#F7F6F1}.rp-bom ul{margin:0;padding-left:15px;font-size:11.5px;line-height:1.4;color:#1A2535}.rp-bom li{margin:1px 0}
 .rp-obar{display:flex;flex-direction:column;gap:4px}
 .rp-obar .row{display:flex;justify-content:space-between;font-size:12.5px}
@@ -347,7 +347,7 @@ ${row('Gross income', [money(y.dollars), t ? money(t.dollars) : '–', money(a.d
 ${row('Area (ha)', [n0(B.area), F ? n0(F.area) : '–', A.area != null ? n0(A.area) + '<div class="rp-sub">planted</div>' : '–', F ? sg(F.area - B.area, v => n0(v) + ' ha') : '–'])}
 ${row(`Production (${u})`, [n0(B.prod), F ? n0(F.prod) : '–', A.sold != null ? n0(A.sold) + '<div class="rp-sub">sold</div>' : '–', F ? sg(F.prod - B.prod, v => n0(v) + ' ' + u) : '–'])}
 ${row(`Yield (${u}/ha)`, [B.yld != null ? n1(B.yld) : '–', F && F.yld != null ? n1(F.yld) : '–', '–', F && F.yld != null && B.yld != null ? sg(F.yld - B.yld, n1) : '–'])}
-${row(`Price ($/${u})`, [dol(D2.price), F && D2.fcPrice ? dol(D2.fcPrice.price) + `<div class="rp-sub">${D2.fcPrice.contracted && D2.fcPrice.open ? 'contracts + ' + (D2.fcPrice.avg30 != null ? '30-day avg' : 'budget') : D2.fcPrice.contracted ? 'contracts' : D2.fcPrice.avg30 != null ? '30-day avg' : 'budget'}</div>` : '–', A.price != null ? dol(A.price) + '<div class="rp-sub">realised</div>' : '–', F && D2.fcPrice && D2.price ? sg(D2.fcPrice.price - D2.price, v => '$' + n0(v)) : '–'])}
+${row(`Price ($/${u})`, [dol(D2.price), F && D2.fcPrice ? dol(D2.fcPrice.price) : '–', A.price != null ? dol(A.price) + '<div class="rp-sub">realised</div>' : '–', F && D2.fcPrice && D2.price ? sg(D2.fcPrice.price - D2.price, v => '$' + n0(v)) : '–'])}
 ${row('Gross income', [money(r.budget), r.forecast != null ? money(r.forecast) : '–', money(r.invoiced), r.forecast != null ? sg(r.forecast - r.budget, money) : '–'], 'rp-econ-tot')}
 </tbody></table></div>`;
     };
