@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1797110000000';
+import { monthLabel, monthShort } from './report-data.js?v=1797130000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -243,7 +243,7 @@ ${wa.bores.length ? `<table class="rp-t"><thead><tr><th scope="col" style="width
   const agro = data.agronomist.filter(a => agroPicks.includes(a.id));
   const cropTbl = crops.length ? `<table class="rp-t"><thead><tr><th scope="col" style="width:22%">Season ${esc(data.season)}</th><th scope="col" class="r" style="width:13%">Budget ha</th><th scope="col" class="r" style="width:13%">Forecast ha</th><th scope="col" class="r" style="width:13%">Budget yield</th><th scope="col" class="r" style="width:13%">Reforecast</th><th scope="col" class="r" style="width:13%">Budget prod</th><th scope="col" class="r" style="width:13%">Est. prod</th></tr></thead>
 <tbody>${crops.slice(0, 8).map(r => `<tr><th scope="row">${esc(r.crop)}</th><td class="r">${n0(r.budgetHa)}</td><td class="r">${n0(r.forecastHa)}${r.plantedHa && !r.permanent ? `<div class="rp-sub">${n0(r.plantedHa)} planted</div>` : r.permanent ? '<div class="rp-sub">permanent</div>' : ''}</td><td class="r">${r.budgetYield != null ? `${n1(r.budgetYield)} ${r.unit}/ha` : '–'}</td><td class="r"${r.reforecastChanged ? ' style="font-weight:700"' : ''}>${r.reYield != null ? `${n1(r.reYield)} ${r.unit}/ha${r.reforecastChanged ? (r.reYield < r.budgetYield ? ' ▼' : ' ▲') : ''}` : '–'}</td><td class="r">${r.budgetProd != null ? `${n0(r.budgetProd)} ${r.unit}` : '–'}</td><td class="r"${r.reforecastChanged ? ' style="font-weight:700"' : ''}>${r.estProd != null ? `${n0(r.estProd)} ${r.unit}` : '–'}</td></tr>`).join('')}</tbody></table>` : '<p class="rp-note">No crops in this season’s crop plan.</p>';
-  const cropNote = crops.length ? '<p class="rp-note">Forecast ha is planted area where planted, otherwise the current crop plan, less area taken out. Budget is as approved; changes to the plan show as the difference.</p>' : '';
+  const cropNote = crops.length ? '<p class="rp-note">Forecast ha is planted area plus any of the current crop plan not yet planted (plan ha where nothing is planted), less area taken out. Budget is as approved; changes to the plan show as the difference.</p>' : '';
   const notesBlock = notes.length ? `<div style="display:flex;flex-direction:column;gap:8px"><span class="rp-label">From the field</span><div style="display:flex;flex-direction:column;gap:10px">${notes.map(n => `<div class="rp-quote"><span>“${esc(n.text)}”</span><span>${esc(n.who)}, ${esc(n.where)}${n.crop ? ' ' + esc(n.crop.toLowerCase()) : ''}, ${fmtDate(n.date)}</span></div>`).join('')}</div></div>` : '';
   const agroBlock = agro.length || c.cropping?.agronomistSummary ? `<div class="rp-agro"><span class="rp-label">From the agronomist</span>${c.cropping?.agronomistSummary ? para(c.cropping.agronomistSummary).replace(/rp-p/g, 't') : agro.map(a => `<span class="t">${esc(a.text)}</span>`).join('')}${agro.length ? `<span class="w">${esc([...new Set(agro.map(a => a.who))].join('; '))}, visits on ${agro.map(a => fmtDate(a.date)).join(' and ')}</span>` : ''}</div>` : '';
   const y = c.yield || {};
@@ -320,7 +320,7 @@ ${data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? '' : 
 <tfoot><tr><th scope="row">Total</th><td class="r">${money(T.budget)}</td><td class="r">${money(T.forecast)}</td><td class="r">${vr(T.forecast, T.budget)}</td><td class="r">${money(T.invoiced)}</td><td class="r">${pc(T.invoiced, T.forecast)}</td></tr></tfoot></table>`;
     page(`<h2 class="rp-h2">Management report snapshot</h2>${para(c.snapshot?.text)}
 <div class="rp-tiles" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:6px">${tile('Budget', money(T.budget), 'farming income, as approved', 'dark')}${tile('Forecast', money(T.forecast), `${T.forecast >= T.budget ? '+' : '−'}${money(Math.abs(T.forecast - T.budget))} vs budget`, 'green')}${tile('Invoiced to date', money(T.invoiced), `${pc(T.invoiced, T.forecast)} of forecast`)}</div>
-${tbl}<p class="rp-note">Budget from the Management Report. Forecast is the crop plan (planted area where planted, otherwise plan, less area taken out) × reforecast or budget yield, priced at contracts for contracted volume and the 30-day average market price for the rest (budget price where there's no market price); livestock carries its budget. Invoiced is sales invoices for ${esc(data.season)} dated to ${fmtDate(monthEndOf(month))}.</p>`);
+${tbl}<p class="rp-note">Budget from the Management Report. Forecast is the crop plan (planted ha plus any plan not yet planted, less area taken out) × reforecast or budget yield, priced at contracts for contracted volume and the 30-day average market price for the rest (budget price where there's no market price); livestock carries its budget. Invoiced is sales invoices for ${esc(data.season)} dated to ${fmtDate(monthEndOf(month))}.</p>`);
   }
 
   // 7b · Management report detail: one economics table per commodity, six to a page

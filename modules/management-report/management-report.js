@@ -669,7 +669,7 @@ function _farmingGroupCardInner(groupName, rows, invoices, harvestRows, season) 
         </tr>
       </tbody>
     </table>
-    ${anyPlan ? `<div class="mgmt-live-note">Forecast = planted area where planted (actual crop), otherwise the crop plan, less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price: contracted volume at the average contract price, the rest at the 30-day average market price (budget price where there's no market price).</div>` : ''}`;
+    ${anyPlan ? `<div class="mgmt-live-note">Forecast area = planted ha plus any of the plan not yet planted (plan ha where nothing is planted), less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price: contracted volume at the average contract price, the rest at the 30-day average market price (budget price where there's no market price).</div>` : ''}`;
 
   // ── Sales Pipeline tab: combined view ─────────────────────────────────────
   const totalBudgetProd = memberData.reduce((s, d) => s + d.totalBudgetProd, 0);
@@ -929,7 +929,7 @@ function _farmingCardInner(row, invoices, harvestRows, season) {
         </tr>
       </tbody>
     </table>
-    ${hasPlan ? `<div class="mgmt-live-note">Forecast = planted area where planted (actual crop), otherwise the crop plan, less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price: contracted volume at the average contract price, the rest at the 30-day average market price (budget price where there's no market price).</div>` : ''}`;
+    ${hasPlan ? `<div class="mgmt-live-note">Forecast area = planted ha plus any of the plan not yet planted (plan ha where nothing is planted), less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price: contracted volume at the average contract price, the rest at the 30-day average market price (budget price where there's no market price).</div>` : ''}`;
 
   // ── Sales Pipeline tab ─────────────────────────────────────────────────────
   const pipelineTab = _buildPipelineTab(row, matched, totalBudgetProd, budgetIncome);
@@ -2367,8 +2367,9 @@ async function _loadPlanForecast(farm, season) {
     const planted = mine.length ? mine.reduce((t, s) => t + (haBy[s.id] || 0), 0) : _num(e.planted_ha);
     const outHa = _num(e.area_loss_ha);
     if (planted > 0) {
-      const crop = mine.length ? (mine[0].commodity || e.commodity) : (e.actual_commodity || e.commodity);
-      add(crop, { ha: Math.max(0, planted - outHa), planted });
+      // Planting under way or done: planted ha, plus any of the plan not yet planted (same crop)
+      const crop = mine.length ? (mine.find(s => haBy[s.id])?.commodity || mine[0].commodity || e.commodity) : (e.actual_commodity || e.commodity);
+      add(crop, { ha: Math.max(0, Math.max(planted, _num(e.planned_ha)) - outHa), planted, plan: Math.max(0, _num(e.planned_ha) - planted) });
     } else {
       add(e.commodity, { ha: Math.max(0, _num(e.planned_ha) - outHa), plan: _num(e.planned_ha) });
     }

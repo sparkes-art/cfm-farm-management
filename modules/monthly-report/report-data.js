@@ -185,7 +185,8 @@ function cropping(D, season, month, reforecasts = {}) {
     const crop = planted > 0 ? (mine.find(s => haBy[s.id])?.commodity || e.commodity) : e.commodity;
     if (!crop || norm(crop) === 'fallow') return;
     const c = bucket(crop);
-    if (planted > 0) { c.plantedHa += planted; c.fcHa += Math.max(0, planted - out); }
+    // planted ha plus any of the plan not yet planted; plan ha where nothing is planted yet
+    if (planted > 0) { c.plantedHa += planted; c.fcHa += Math.max(0, Math.max(planted, num(e.planned_ha)) - out); }
     else c.fcHa += Math.max(0, num(e.planned_ha) - out);
     c.outHa += out;
     if (e.commodity && norm(e.commodity) === norm(crop)) c.planHa += num(e.planned_ha);
