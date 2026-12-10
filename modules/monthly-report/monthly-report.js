@@ -179,7 +179,8 @@ function _drawSection(write) {
         + area('season', 'text', 'Commentary', 'How the season is tracking and what the rain meant for operations.');
       break; }
     case 'outlook':
-      body = `<p class="mr-help">The Bureau of Meteorology publishes its outlook as maps, so enter the chances for the farm from <b>bom.gov.au/climate/outlooks</b>.</p>
+      body = `<div id="mr-bom"><p class="mr-help">Checking the latest Bureau of Meteorology outlook…</p></div>
+        <p class="mr-help">Period and issue date fill in from BOM. The three chances below are for the farm itself: read them off the BOM map (click the farm's location) at <a href="https://www.bom.gov.au/climate/outlooks/#/rainfall/median/seasonal/0" target="_blank" rel="noopener">bom.gov.au/climate/outlooks</a>.</p>
         <div class="mr-row">${txtIn('outlook', 'period', 'Outlook period', 'Dec to Feb')}${txtIn('outlook', 'issued', 'Issued', 'late November')}</div>
         <div class="mr-row">${numIn('outlook', 'rain', 'Chance of above-median rain (%)', 'min="0" max="100"')}${numIn('outlook', 'tmax', 'Chance of above-median max temp (%)', 'min="0" max="100"')}${numIn('outlook', 'tmin', 'Chance of above-median min temp (%)', 'min="0" max="100"')}</div>`
         + area('outlook', 'text', 'What it means for the farm', 'e.g. supports dryland yields but raises waterlogging risk on the low blocks.', 3);
@@ -239,6 +240,64 @@ function _drawSection(write) {
   main.innerHTML = `<div class="mr-sechead"><h2>${SECTIONS.indexOf(s) + 1} · ${s.label}</h2>${include}</div>${body}`;
   if (!write) main.querySelectorAll('input,textarea,button').forEach(x => { if (!x.closest('.mr-keepon')) x.disabled = true; });
   _wireSection(main);
+  if (s.key === 'outlook') _loadBom(main, write);
+}
+
+
+// ── BOM seasonal outlook: pre-fill period, issue date and the farm's state lines ──
+let _bomCache = null;
+const _STATE_NAMES = { NT: 'Northern Territory', QLD: 'Queensland', NSW: 'New South Wales', VIC: 'Victoria', TAS: 'Tasmania', SA: 'South Australia', WA: 'Western Australia' };
+function _farmRegions() {
+  const f = getActiveFarm() || {};
+  const hay = [f.settings?.state, f.settings?.region, f.location, f.region, f.settings?.locationLabel, f.settings?.weather?.locationLabel, f.name].filter(Boolean).join(' ');
+  const out = [];
+  Object.entries(_STATE_NAMES).forEach(([ab, full]) => { if (new RegExp(`\\b${ab}\\b`).test(hay) || hay.includes(full)) out.push(full); });
+  if (out.some(r => ['Northern Territory', 'Queensland', 'Western Australia'].includes(r))) out.push('northern Australia');
+  if (out.some(r => ['New South Wales', 'Victoria', 'South Australia', 'Tasmania'].includes(r))) out.push('south-eastern Australia');
+  if (out.some(r => ['New South Wales', 'Queensland', 'Victoria'].includes(r))) out.push('eastern Australia');
+  return out;
+}
+async function _loadBom(main, write) {
+  const box = main.querySelector('#mr-bom'); if (!box) return;
+  try {
+    if (!_bomCache) {
+      const r = await fetch('/.netlify/functions/bom-outlook');
+      _bomCache = await r.json();
+    }
+  } catch (e) { _bomCache = { ok: false, error: e.message }; }
+  const B = _bomCache;
+  if (!B?.ok) { box.innerHTML = `<p class="mr-help" style="color:#9A5B13">Couldn't reach the BOM outlook just now${B?.error ? ` (${esc(B.error)})` : ''}. Enter the period and issue date by hand.</p>`; return; }
+  const o = _content.outlook || {};
+  // First time (or nothing entered): fill period and issue date straight in
+  if (write && !o.period && !o.issued && (B.period || B.issued)) {
+    if (B.period) _set('outlook', 'period', B.period);
+    if (B.issued) _set('outlook', 'issued', B.issued);
+    const pi = main.querySelector('#f-outlook-period'), ii = main.querySelector('#f-outlook-issued');
+    if (pi && B.period) pi.value = B.period; if (ii && B.issued) ii.value = B.issued;
+  }
+  const cur = _content.outlook || {};
+  const newer = cur.issued && B.issued && cur.issued !== B.issued;
+  const regs = _farmRegions();
+  const lines = regs.length ? regs.flatMap(r => (B.regions?.[r] || []).map(t => ({ r, t }))) : Object.entries(B.regions || {}).flatMap(([r, ts]) => ts.map(t => ({ r, t })));
+  const uniq = [...new Map(lines.map(x => [x.t, x])).values()].slice(0, 6);
+  box.innerHTML = `<section class="mr-card"><div class="mr-cardhead"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2F6B4F" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg><b>From BOM</b><span>${esc(B.title || 'Climate outlook')}${B.issued ? ` · issued ${esc(B.issued)}` : ''}</span></div>
+    <div class="mr-cardbody">
+      ${newer ? `<p class="mr-help" style="color:#9A5B13;margin:0 0 8px">BOM has issued a newer outlook (${esc(B.issued)}) than the one in this report (${esc(cur.issued)}). ${write ? '<button class="mr-link" id="mr-bom-apply">Use the newer period and date</button>' : ''} Then re-check the three chances on the map.</p>` : ''}
+      ${B.overview?.length ? `<div class="mr-label" style="margin-bottom:4px">National overview</div><ul style="margin:0 0 10px 18px;padding:0;font-size:13px;line-height:1.5">${B.overview.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+      ${uniq.length ? `<div class="mr-label" style="margin-bottom:4px">${regs.length ? esc(regs.filter(r => B.regions?.[r]).join(' / ')) : 'By region'}</div>
+        ${uniq.map(x => `<div class="mr-note" style="padding:6px 0"><div class="mr-notebody"><span>${esc(x.t)}</span></div>${write ? `<button class="mr-link" data-bom-add="${esc(x.t)}">Add to text</button>` : ''}</div>`).join('')}` : `<p class="mr-help" style="margin:0">BOM's summary doesn't name ${regs.length ? esc(regs[0]) : 'a region'} this time; see the map.</p>`}
+      <p class="mr-help" style="margin:8px 0 0">Source: <a href="${esc(B.url)}" target="_blank" rel="noopener">BOM long-range forecast</a>. These lines are for the report text; the chances below still come from the map.</p>
+    </div></section>`;
+  box.querySelector('#mr-bom-apply')?.addEventListener('click', () => {
+    if (B.period) { _set('outlook', 'period', B.period); const el = main.querySelector('#f-outlook-period'); if (el) el.value = B.period; }
+    if (B.issued) { _set('outlook', 'issued', B.issued); const el = main.querySelector('#f-outlook-issued'); if (el) el.value = B.issued; }
+    _loadBom(main, write);
+  });
+  box.querySelectorAll('[data-bom-add]').forEach(b => b.addEventListener('click', () => {
+    const ta = main.querySelector('#f-outlook-text'); if (!ta) return;
+    ta.value = (ta.value ? ta.value.trim() + ' ' : '') + `BOM: ${b.dataset.bomAdd}`;
+    _set('outlook', 'text', ta.value);
+  }));
 }
 
 function _pickList(title, help, items, key, write, group = 'cropping') {
