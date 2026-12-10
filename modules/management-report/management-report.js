@@ -1850,6 +1850,7 @@ function _openCropTypeModal(ct, row, farm, season, container) {
       <label>Crop Type</label>
       <select id="ct-name-sel" class="mgmt-input">
         <option value="">— Select crop type —</option>
+        ${ct?.crop_type && !masterCropTypes.some(t => t.name === ct.crop_type) ? `<option value="${esc(ct.crop_type)}" selected>${esc(ct.crop_type)}</option>` : ''}
         ${masterCropTypes.map(t => `<option value="${esc(t.name)}" ${ct?.crop_type === t.name ? 'selected' : ''}>${t.name}</option>`).join('')}
         <option value="__new__" style="color:#1a5fb4;font-weight:600">＋ Add new crop type…</option>
       </select>
@@ -1906,8 +1907,8 @@ function _openCropTypeModal(ct, row, farm, season, container) {
             </div>
           </div>
           <div class="mgmt-form-group">
-            <label>Production override (${row.unit}) <span style="color:var(--hint);font-size:10px">leave blank to calculate from area × yield</span></label>
-            <input id="ct-prod" type="number" step="1" class="mgmt-input"
+            <label>Budget production (${row.unit}) <span style="color:var(--hint);font-size:10px">overrides area × yield; leave blank to calculate</span></label>
+            <input id="ct-prod" type="number" step="any" class="mgmt-input"
               value="${ct?.budget_production || ''}" placeholder="calculated automatically">
           </div>`}
           <div class="mgmt-form-group">
