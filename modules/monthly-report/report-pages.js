@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1797050000000';
+import { monthLabel, monthShort } from './report-data.js?v=1797060000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -51,6 +51,7 @@ export const PAGE_CSS = `
 .rp-agro{display:flex;flex-direction:column;gap:8px;background:#F4F6F2;border-radius:6px;padding:12px 14px}
 .rp-agro .t{font-size:13px;line-height:1.5}
 .rp-agro .w{font-size:12px;color:#4A5568}
+.rp-econ-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 28px}.rp-econ{display:flex;flex-direction:column;gap:6px;min-width:0}.rp-econ-h{display:flex;align-items:baseline;justify-content:space-between;gap:10px;border-bottom:2px solid #1A2535;padding-bottom:4px}.rp-econ-h b{font-size:14px}.rp-econ-h span{font-size:10.5px;color:#6B7686}.rp-econ .rp-t th,.rp-econ .rp-t td{font-size:11.5px;padding:3px 7px}.rp-econ .rp-sub{display:inline;margin-left:4px}.rp-econ-tot th,.rp-econ-tot td{font-weight:700;border-top:1.5px solid #1A2535}
 .rp-bom{display:flex;flex-direction:column;gap:3px;margin-top:8px;padding:8px 10px;border-left:3px solid #8A94A6;background:#F7F6F1}.rp-bom ul{margin:0;padding-left:15px;font-size:11.5px;line-height:1.4;color:#1A2535}.rp-bom li{margin:1px 0}
 .rp-obar{display:flex;flex-direction:column;gap:4px}
 .rp-obar .row{display:flex;justify-content:space-between;font-size:12.5px}
@@ -320,6 +321,41 @@ ${data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? '' : 
     page(`<h2 class="rp-h2">Management report snapshot</h2>${para(c.snapshot?.text)}
 <div class="rp-tiles" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:6px">${tile('Budget', money(T.budget), 'farming income, as approved', 'dark')}${tile('Forecast', money(T.forecast), `${T.forecast >= T.budget ? '+' : '−'}${money(Math.abs(T.forecast - T.budget))} vs budget`, 'green')}${tile('Invoiced to date', money(T.invoiced), `${pc(T.invoiced, T.forecast)} of forecast`)}</div>
 ${tbl}<p class="rp-note">Budget from the Management Report. Forecast is the crop plan (planted area where planted, otherwise plan, less area taken out) × reforecast or budget yield × budget price; livestock carries its budget. Invoiced is sales invoices for ${esc(data.season)} dated to ${fmtDate(monthEndOf(month))}.</p>`);
+  }
+
+  // 7b · Management report detail: one economics table per commodity, six to a page
+  if (on(c, 'snapshot') && c.snapshot?.detail !== false && sn?.rows?.length) {
+    const M = monthShort(month);
+    const sg = (v, f) => v == null || isNaN(v) ? '–' : Math.abs(v) < 0.5 ? '–' : `<span style="color:${v >= 0 ? '#2F6B4F' : '#B4432F'};font-weight:600">${v >= 0 ? '+' : '−'}${f(Math.abs(v))}</span>`;
+    const dol = v => v == null || isNaN(v) ? '–' : '$' + n0(v);
+    const row = (label, cells, cls = '') => `<tr${cls ? ` class="${cls}"` : ''}><th scope="row">${label}</th>${cells.map(x => `<td class="r">${x}</td>`).join('')}</tr>`;
+    const card = r => {
+      const D2 = r.detail;
+      if (r.live) {
+        const y = D2.budgetYear, t = D2.budgetTo, a = D2.actual;
+        const hd = o => o && o.head ? o.dollars / o.head : null;
+        return `<div class="rp-econ"><div class="rp-econ-h"><b>${esc(r.name)}</b><span>Sales · budget is head × kg × $/kg by class</span></div>
+<table class="rp-t tight"><thead><tr><th scope="col" style="width:28%"></th><th scope="col" class="r">Budget (year)</th><th scope="col" class="r">Budget to ${M}</th><th scope="col" class="r">Actual to ${M}</th><th scope="col" class="r">Variance</th></tr></thead><tbody>
+${row('Head sold', [n0(y.head), t ? n0(t.head) : '–', n0(a.head), t ? sg(a.head - t.head, n0) : '–'])}
+${row('$/hd', [dol(hd(y)), t ? dol(hd(t)) : '–', dol(hd(a)), t && hd(t) && hd(a) ? sg(hd(a) - hd(t), n0).replace(/([+−])/, '$1$') : '–'])}
+${row('Gross income', [money(y.dollars), t ? money(t.dollars) : '–', money(a.dollars), t ? sg(a.dollars - t.dollars, money) : '–'], 'rp-econ-tot')}
+</tbody></table></div>`;
+      }
+      const B = D2.budget, F = D2.forecast, A = D2.actual, u = esc(r.unit);
+      return `<div class="rp-econ"><div class="rp-econ-h"><b>${esc(r.name)}</b><span>Forecast = crop plan · actual = planted / invoiced</span></div>
+<table class="rp-t tight"><thead><tr><th scope="col" style="width:28%"></th><th scope="col" class="r">Budget</th><th scope="col" class="r">Forecast</th><th scope="col" class="r">Actual to ${M}</th><th scope="col" class="r">Forecast vs budget</th></tr></thead><tbody>
+${row('Area (ha)', [n0(B.area), F ? n0(F.area) : '–', A.area != null ? n0(A.area) + '<div class="rp-sub">planted</div>' : '–', F ? sg(F.area - B.area, v => n0(v) + ' ha') : '–'])}
+${row(`Production (${u})`, [n0(B.prod), F ? n0(F.prod) : '–', A.sold != null ? n0(A.sold) + '<div class="rp-sub">sold</div>' : '–', F ? sg(F.prod - B.prod, v => n0(v) + ' ' + u) : '–'])}
+${row(`Yield (${u}/ha)`, [B.yld != null ? n1(B.yld) : '–', F && F.yld != null ? n1(F.yld) : '–', '–', F && F.yld != null && B.yld != null ? sg(F.yld - B.yld, n1) : '–'])}
+${row(`Price ($/${u})`, [dol(D2.price), F ? dol(D2.price) : '–', A.price != null ? dol(A.price) + '<div class="rp-sub">realised</div>' : '–', '–'])}
+${row('Gross income', [money(r.budget), r.forecast != null ? money(r.forecast) : '–', money(r.invoiced), r.forecast != null ? sg(r.forecast - r.budget, money) : '–'], 'rp-econ-tot')}
+</tbody></table></div>`;
+    };
+    for (let i = 0; i < sn.rows.length; i += 6) {
+      const chunk = sn.rows.slice(i, i + 6);
+      page(`<h2 class="rp-h2">Management report · by commodity${sn.rows.length > 6 ? ` (${Math.floor(i / 6) + 1} of ${Math.ceil(sn.rows.length / 6)})` : ''}</h2>
+<div class="rp-econ-grid">${chunk.map(card).join('')}</div>`);
+    }
   }
 
   const total = pages.length;
