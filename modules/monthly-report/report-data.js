@@ -377,9 +377,11 @@ function marketing(D, farm, season, month, crops) {
     let ps = D.prices.filter(p => ids.has(p.commodity_id));
     const pref = farm.settings?.cottonRegion;
     const regions = {};
-    ps.forEach(p => { regions[p.region] = (regions[p.region] || 0) + 1; });
+    ps.forEach(p => { if (p.region) regions[p.region] = (regions[p.region] || 0) + 1; });
     const region = (pref && regions[pref]) ? pref : Object.entries(regions).sort((a, b) => b[1] - a[1])[0]?.[0];
-    ps = ps.filter(p => p.region === region);
+    // The chosen region's prices, plus prices with no region recorded on days the region has none
+    const regionDays = new Set(ps.filter(p => p.region === region).map(p => p.price_date));
+    ps = ps.filter(p => p.region === region || (!p.region && !regionDays.has(p.price_date)));
     // Feeds that quote several crop years a day (cotton): use this season's crop year; on days
     // before it was quoted, use the nearest crop year quoted that day (noted on the page)
     const graded = ps.some(p => /^\d{4}$/.test(String(p.grade || '')));
