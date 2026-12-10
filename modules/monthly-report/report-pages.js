@@ -51,6 +51,7 @@ export const PAGE_CSS = `
 .rp-agro{display:flex;flex-direction:column;gap:8px;background:#F4F6F2;border-radius:6px;padding:12px 14px}
 .rp-agro .t{font-size:13px;line-height:1.5}
 .rp-agro .w{font-size:12px;color:#4A5568}
+.rp-bom{display:flex;flex-direction:column;gap:3px;margin-top:8px;padding:8px 10px;border-left:3px solid #8A94A6;background:#F7F6F1}.rp-bom ul{margin:0;padding-left:15px;font-size:11.5px;line-height:1.4;color:#1A2535}.rp-bom li{margin:1px 0}
 .rp-obar{display:flex;flex-direction:column;gap:4px}
 .rp-obar .row{display:flex;justify-content:space-between;font-size:12.5px}
 .rp-obar .bar{height:10px;background:#E9E6DC;border-radius:5px;overflow:hidden}
@@ -218,12 +219,16 @@ ${changesTable(data.changes, month)}
 <figure style="margin:0;display:flex;flex-direction:column;gap:6px">${rainChart(w.chart)}<div class="rp-legend" style="margin-top:0"><span><span style="width:10px;height:10px;background:#1A2535"></span>Month, this year</span><span><span style="width:10px;height:10px;background:#B8C9BE"></span>Month, average</span><span><span style="width:16px;height:2px;background:#2F6B4F"></span>Season to date</span><span><span style="width:16px;border-top:2px dashed #6B7686"></span>Average to date</span></div></figure>
 ${w.hasObs ? `<h2 class="rp-h2 gap">Weather</h2><div class="rp-tiles">${tile('Rain days', n0(w.rainDays))}${tile('Avg max', w.tmax != null ? `${n1(w.tmax)}°C` : '–', w.tmaxLta != null ? `${signed(w.tmax - w.tmaxLta, n1)}° on average` : '')}${tile('Avg min', w.tmin != null ? `${n1(w.tmin)}°C` : '–', w.tminLta != null ? `${signed(w.tmin - w.tminLta, n1)}° on average` : '')}${tile('Days over 38°C', n0(w.hotDays))}</div>` : ''}`;
   const o = c.outlook || {};
+  // BOM's own words, saved with the report when the outlook section was opened
+  const ob = o.bom || {};
+  const bomItems = [...(ob.lines || []), ...(ob.overview || []).filter(t => !(ob.lines || []).some(l => l.includes(t) || t.includes(l)))].slice(0, 2);
+  const bomBlock = on(c, 'outlook') && o.showBom !== false && bomItems.length ? `<div class="rp-bom"><span class="rp-label">From the Bureau of Meteorology</span><ul>${bomItems.map(t => `<li>${esc(t)}</li>`).join('')}</ul><span class="rp-sub">${esc(ob.title || 'Long-range forecast')}${ob.issued ? `, issued ${esc(ob.issued)}` : ''}.</span></div>` : '';
   const isEc = /ecmwf/i.test(o.source || '') || (o.tmean !== undefined && o.tmean !== '' && o.tmean !== null && !/bom|bureau/i.test(o.source || ''));
   const vs = isEc ? 'above average' : 'above median';
   const obar = (label, p, note) => p === '' || p == null ? '' : `<div class="rp-obar"><div class="row"><span>${label}</span><b>${Math.round(p)}% chance ${vs}</b></div><div class="bar"><div style="width:${Math.max(0, Math.min(100, p))}%"></div></div>${note ? `<span class="rp-sub">${esc(note)}</span>` : ''}</div>`;
   const src = isEc ? `Source: ECMWF SEAS5 seasonal forecast for the farm's location (51 model runs) via Open-Meteo, CC BY 4.0${o.issued ? `; ${esc(String(o.issued).replace(/^ECMWF,\s*/i, 'retrieved '))}` : ''}.`
     : `Source: Bureau of Meteorology long-range forecast${o.issued ? `, issued ${esc(o.issued)}` : ''}.`;
-  const outlook = on(c, 'outlook') && (o.rain !== undefined && o.rain !== '') ? `<h2 class="rp-h2">Seasonal outlook${o.period ? ` · ${esc(o.period)}` : ''}</h2>${para(o.text)}${obar('Rainfall', o.rain)}${isEc ? obar('Average temperature', o.tmean) : ''}${obar('Maximum temperature', o.tmax)}${obar('Minimum temperature', o.tmin)}<p class="rp-note">${src}</p>` : '';
+  const outlook = on(c, 'outlook') && (o.rain !== undefined && o.rain !== '') ? `<h2 class="rp-h2">Seasonal outlook${o.period ? ` · ${esc(o.period)}` : ''}</h2>${para(o.text)}${obar('Rainfall', o.rain)}${isEc ? obar('Average temperature', o.tmean) : ''}${obar('Maximum temperature', o.tmax)}${obar('Minimum temperature', o.tmin)}<p class="rp-note">${src}</p>${bomBlock}` : '';
   const wa = data.water;
   const water = on(c, 'water') && wa.has ? `<h2 class="rp-h2${outlook ? ' gap' : ''}">Water</h2>${para(c.water?.text)}<div class="rp-tiles">${tile('Licence', wa.licence ? `${n0(wa.licence)} ML` : '–', `water year ${wa.waterYear}`)}${tile('Used to date', `${n0(wa.used)} ML`, wa.licence ? `${Math.round(wa.used / wa.licence * 100)}% of licence` : '')}${tile('Remaining', wa.licence ? `${n0(wa.licence - wa.used)} ML` : '–')}${tile(`Used in ${monthShort(month)}`, `${n0(wa.usedMonth)} ML`)}</div>
 ${wa.bores.length ? `<table class="rp-t"><thead><tr><th scope="col" style="width:34%">Bore</th><th scope="col" class="r" style="width:22%">Meter ${fmtDate(monthEndOf(prevMonthOf(month)))}</th><th scope="col" class="r" style="width:22%">Meter ${fmtDate(monthEndOf(month))}</th><th scope="col" class="r" style="width:22%">Used (ML)</th></tr></thead><tbody>${wa.bores.map(b => `<tr><th scope="row">${esc(b.name)}</th><td class="r">${n0(b.start)}</td><td class="r">${n0(b.end)}</td><td class="r">${n0(b.used)}</td></tr>`).join('')}</tbody><tfoot><tr><th scope="row">${monthShort(month)}</th><td><br></td><td><br></td><td class="r">${n0(wa.bores.reduce((t, b) => t + b.used, 0))}</td></tr></tfoot></table>` : ''}` : '';

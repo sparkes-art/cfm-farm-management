@@ -11,7 +11,7 @@ import { dbSelect, dbInsert, dbUpdate, uploadFile, subscribeTable } from '../../
 import { getActiveFarm, getActiveSeason, getSession, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast } from '../../js/ui.js?v=1794969436166';
 import { buildReportData, monthLabel, monthShort, seasonMonths } from './report-data.js?v=1797030000000';
-import { renderPages, printDocument, PAGE_CSS } from './report-pages.js?v=1797030000000';
+import { renderPages, printDocument, PAGE_CSS } from './report-pages.js?v=1797040000000';
 
 const SECTIONS = [
   { key: 'summary',   label: 'Summary & what changed', needs: c => !c.summary?.text },
@@ -326,14 +326,21 @@ async function _loadBom(main, write) {
   const regs = _farmRegions();
   const lines = regs.length ? regs.flatMap(r => (B.regions?.[r] || []).map(t => ({ r, t }))) : Object.entries(B.regions || {}).flatMap(([r, ts]) => ts.map(t => ({ r, t })));
   const uniq = [...new Map(lines.map(x => [x.t, x])).values()].slice(0, 6);
+  // Keep BOM's text with the report so the PDF can print it under the outlook
+  if (write) {
+    const bom = { title: B.title || null, issued: B.issued || null, url: B.url, overview: (B.overview || []).slice(0, 3), lines: uniq.slice(0, 3).map(x => x.t) };
+    if (JSON.stringify(bom) !== JSON.stringify(_content.outlook?.bom || null)) _set('outlook', 'bom', bom);
+  }
   box.innerHTML = `<section class="mr-card"><div class="mr-cardhead"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2F6B4F" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg><b>From BOM</b><span>${esc(B.title || 'Climate outlook')}${B.issued ? ` · issued ${esc(B.issued)}` : ''}</span></div>
     <div class="mr-cardbody">
       ${newer ? `<p class="mr-help" style="color:#9A5B13;margin:0 0 8px">BOM has issued a newer outlook (${esc(B.issued)}) than the one in this report (${esc(cur.issued)}). ${write ? '<button class="mr-link" id="mr-bom-apply">Use the newer period and date</button>' : ''} Then re-check the three chances on the map.</p>` : ''}
       ${B.overview?.length ? `<div class="mr-label" style="margin-bottom:4px">National overview</div><ul style="margin:0 0 10px 18px;padding:0;font-size:13px;line-height:1.5">${B.overview.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
       ${uniq.length ? `<div class="mr-label" style="margin-bottom:4px">${regs.length ? esc(regs.filter(r => B.regions?.[r]).join(' / ')) : 'By region'}</div>
         ${uniq.map(x => `<div class="mr-note" style="padding:6px 0"><div class="mr-notebody"><span>${esc(x.t)}</span></div>${write ? `<button class="mr-link" data-bom-add="${esc(x.t)}">Add to text</button>` : ''}</div>`).join('')}` : `<p class="mr-help" style="margin:0">BOM's summary doesn't name ${regs.length ? esc(regs[0]) : 'a region'} this time; see the map.</p>`}
-      <p class="mr-help" style="margin:8px 0 0">Source: <a href="${esc(B.url)}" target="_blank" rel="noopener">BOM long-range forecast</a>. These lines are for the report text; the chances below still come from the map.</p>
+      <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px"><input type="checkbox" id="mr-bom-show" ${(_content.outlook?.showBom ?? true) ? 'checked' : ''} ${write ? '' : 'disabled'}> Print BOM's ${regs.length ? 'state and ' : ''}national lines under the outlook in the report (up to two)</label>
+      <p class="mr-help" style="margin:6px 0 0">Source: <a href="${esc(B.url)}" target="_blank" rel="noopener">BOM long-range forecast</a>.</p>
     </div></section>`;
+  box.querySelector('#mr-bom-show')?.addEventListener('change', e => _set('outlook', 'showBom', e.target.checked));
   box.querySelector('#mr-bom-apply')?.addEventListener('click', () => {
     if (B.period) { _set('outlook', 'period', B.period); const el = main.querySelector('#f-outlook-period'); if (el) el.value = B.period; }
     if (B.issued) { _set('outlook', 'issued', B.issued); const el = main.querySelector('#f-outlook-issued'); if (el) el.value = B.issued; }
