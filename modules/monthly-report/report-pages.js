@@ -4,7 +4,7 @@
 // Styling follows the agreed mockup: navy #1A2535, green #2F6B4F, amber #D4A24C,
 // Space Grotesk headings, Inter text.
 
-import { monthLabel, monthShort } from './report-data.js?v=1796970000000';
+import { monthLabel, monthShort } from './report-data.js?v=1797000000000';
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const n0 = v => v == null || isNaN(v) ? '–' : Math.round(v).toLocaleString('en-AU');
@@ -152,7 +152,7 @@ function priceChart(ch, W = 497, H = 190) {
   ch.contracts.forEach(c => {
     if (!c.d) return;
     const r = 4 + Math.sqrt(c.q) / 6;
-    g.push(`<circle cx="${X(c.d).toFixed(1)}" cy="${Y(c.p).toFixed(1)}" r="${Math.min(14, r).toFixed(1)}" fill="#D4A24C" stroke="#5C3D0A" stroke-width="1.2"/><text x="${X(c.d).toFixed(1)}" y="${(Y(c.p) + Math.min(14, r) + 13).toFixed(1)}" text-anchor="middle" fill="#3D2806">${n0(c.q)} ${esc(ch.unit)}</text>`);
+    g.push(`<circle cx="${X(c.d).toFixed(1)}" cy="${Y(c.p).toFixed(1)}" r="${Math.min(14, r).toFixed(1)}" fill="${c.cy ? '#FFFFFF' : '#D4A24C'}" stroke="${c.cy ? '#B07D20' : '#5C3D0A'}" stroke-width="${c.cy ? 2 : 1.2}"/><text x="${X(c.d).toFixed(1)}" y="${(Y(c.p) + Math.min(14, r) + 13).toFixed(1)}" text-anchor="middle" fill="#3D2806">${n0(c.q)} ${esc(ch.unit)}</text>`);
   });
   const aria = `${ch.commodity} daily market price with our ${ch.contracts.length} contracts${ch.avg ? `, average contract price ${Math.round(ch.avg)}` : ''}${ch.budget ? `, budget ${Math.round(ch.budget)}` : ''}`;
   return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}"><g font-family="Inter, Arial, sans-serif" font-size="11" fill="#4A5568">${g.join('')}</g></svg>`;
@@ -268,13 +268,14 @@ ${data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? '' : 
 
   // 5 · Marketing
   const mk = data.marketing;
-  if (on(c, 'marketing') && mk.rows.length) {
+  if (on(c, 'marketing') && (mk.rows.length || mk.charts.length)) {
     const tbl = `<table class="rp-t"><thead><tr><th scope="col" style="width:20%">Commodity</th><th scope="col" class="r" style="width:16%">Est. production</th><th scope="col" class="r" style="width:16%">Contracted</th><th scope="col" class="r" style="width:12%">% contracted</th><th scope="col" class="r" style="width:18%">Avg contract price</th><th scope="col" class="r" style="width:18%">Uncontracted</th></tr></thead>
 <tbody>${mk.rows.map(r => `<tr><th scope="row">${esc(r.commodity)}</th><td class="r">${r.est != null ? `${n0(r.est)} ${esc(r.unit)}` : '–'}</td><td class="r">${n0(r.contracted)} ${esc(r.unit)}</td><td class="r">${r.pct != null ? Math.round(r.pct * 100) + '%' : '–'}</td><td class="r">${r.avg != null ? `$${n0(r.avg)}/${esc(r.unit)}` : '–'}</td><td class="r">${r.uncontracted != null ? `${n0(r.uncontracted)} ${esc(r.unit)}` : '–'}</td></tr>`).join('')}</tbody></table>`;
+    const tblOut = mk.rows.length ? tbl : '';
     const charts = mk.charts.filter(ch => ch.series.length || ch.contracts.length);
     const chartsHtml = charts.length ? `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px">${charts.map(ch => `<figure style="margin:0;display:flex;flex-direction:column;gap:4px"><figcaption style="font-size:13px;font-weight:600">${esc(ch.commodity)}: daily price ($/${esc(ch.unit)}), our contracts${ch.budget ? ' and budget' : ''}</figcaption>${priceChart(ch)}</figure>`).join('')}</div>
-<div class="rp-legend"><span><span style="width:16px;height:2px;background:#1A2535"></span>Daily market price</span><span><span style="width:10px;height:10px;border-radius:50%;background:#D4A24C;border:1px solid #5C3D0A"></span>Our contracts, sized by volume</span><span><span style="width:16px;border-top:2px dashed #2F6B4F"></span>Our average contract price</span><span><span style="width:16px;border-top:2px dotted #7A3E9D"></span>Budget price</span></div>` : '';
-    page(`<h2 class="rp-h2">Marketing</h2>${c.marketing?.text ? `<div style="max-width:900px">${para(c.marketing.text)}</div>` : ''}${tbl}${chartsHtml}<p class="rp-note">Contracts from the Outputs module; budget prices from the Management Report; daily prices from the system’s price feeds${charts.some(ch => ch.region) ? ` (${esc([...new Set(charts.map(ch => ch.region).filter(Boolean))].join(', '))})` : ''}; production estimates from the cropping reforecast.</p>`);
+<div class="rp-legend"><span><span style="width:16px;height:2px;background:#1A2535"></span>Daily market price</span><span><span style="width:10px;height:10px;border-radius:50%;background:#D4A24C;border:1px solid #5C3D0A"></span>Our contracts, sized by volume</span><span><span style="width:16px;border-top:2px dashed #2F6B4F"></span>Our average contract price</span><span><span style="width:16px;border-top:2px dotted #7A3E9D"></span>Budget price</span>${charts.some(ch => ch.contracts.some(c => c.cy)) ? `<span><span style="width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid #B07D20;box-sizing:border-box"></span>Contract for an earlier crop year</span>` : ''}</div>` : '';
+    page(`<h2 class="rp-h2">Marketing</h2>${c.marketing?.text ? `<div style="max-width:900px">${para(c.marketing.text)}</div>` : ''}${tblOut}${chartsHtml}<p class="rp-note">Contracts from the Outputs module; budget prices from the Management Report; daily prices from the system’s price feeds${charts.some(ch => ch.region) ? ` (${esc([...new Set(charts.map(ch => ch.region).filter(Boolean))].join(', '))})` : ''}; production estimates from the cropping reforecast.</p>`);
   }
 
   // 6 · Other updates & photos
