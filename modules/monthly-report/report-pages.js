@@ -311,7 +311,7 @@ ${data.liveSales && (data.liveSales.ytd.head || data.liveSales.bud.head) ? '' : 
 
   // 7 · Management report snapshot (last page)
   const sn = data.snapshot;
-  if (on(c, 'snapshot') && sn?.rows?.length) {
+  if (on(c, 'snapshot') && c.snapshot?.summary === true && sn?.rows?.length) {   // summary page: off unless ticked
     const vr = (a, b) => { if (a == null || !b) return '–'; const d = a - b; if (Math.abs(d) < 500) return '<span style="color:#4A5568">On budget</span>'; return `<span style="color:${d >= 0 ? '#2F6B4F' : '#B4432F'};font-weight:600">${d >= 0 ? '+' : '−'}${money(Math.abs(d))} (${d >= 0 ? '+' : '−'}${Math.abs(Math.round(d / b * 100))}%)</span>`; };
     const pc = (a, b) => b ? `${Math.round(a / b * 100)}%` : '–';
     const T = sn.total;
@@ -324,7 +324,7 @@ ${tbl}<p class="rp-note">Budget from the Management Report. Forecast is the crop
   }
 
   // 7b · Management report detail: one economics table per commodity, six to a page
-  if (on(c, 'snapshot') && c.snapshot?.detail !== false && sn?.rows?.length) {
+  if (on(c, 'snapshot') && sn?.rows?.length) {
     const M = monthShort(month);
     const sg = (v, f) => v == null || isNaN(v) ? '–' : Math.abs(v) < 0.5 ? '–' : `<span style="color:${v >= 0 ? '#2F6B4F' : '#B4432F'};font-weight:600">${v >= 0 ? '+' : '−'}${f(Math.abs(v))}</span>`;
     const dol = v => v == null || isNaN(v) ? '–' : '$' + n0(v);
@@ -354,7 +354,7 @@ ${row('Gross income', [money(r.budget), r.forecast != null ? money(r.forecast) :
     for (let i = 0; i < sn.rows.length; i += 6) {
       const chunk = sn.rows.slice(i, i + 6);
       page(`<h2 class="rp-h2">Management report · by commodity${sn.rows.length > 6 ? ` (${Math.floor(i / 6) + 1} of ${Math.ceil(sn.rows.length / 6)})` : ''}</h2>
-<div class="rp-econ-grid">${chunk.map(card).join('')}</div>`);
+${i === 0 && c.snapshot?.summary !== true ? para(c.snapshot?.text) : ''}<div class="rp-econ-grid">${chunk.map(card).join('')}</div>`);
     }
   }
 
