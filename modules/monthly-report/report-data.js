@@ -46,7 +46,7 @@ async function fetchAll(farm, season, month) {
     stockItems, stockMoves, deliveryCosts, agroReports, commodities, mgmtComments, profiles, stands,
   ] = await Promise.all([
     safe(dbSelect('crop_plan_entries', `farm_id=eq.${fid}&select=*`)),
-    safe(dbSelect('planting_sessions', `farm_id=eq.${fid}&select=id,season_label,field_name,sub_block,commodity,variety,notes,closing_notes,status,created_at,updated_at,operator_default,crop_plan_entry_id`)),
+    safe(dbSelect('planting_sessions', `farm_id=eq.${fid}&select=id,season_label,field_name,sub_block,commodity,variety,notes,closing_notes,status,created_at,updated_at,operator_default,crop_plan_entry_id,is_replant`)),
     safe(dbSelect('mgmt_income', `farm_id=eq.${fid}&season=eq.${season}&select=*`)),
     safe(dbSelect('mgmt_crop_types', `farm_id=eq.${fid}&season=eq.${season}&select=*`)),
     safe(dbSelect('forward_contracts', `farm_id=eq.${fid}&select=*`)),
@@ -160,7 +160,7 @@ function plantedBy(D, end) {
   const out = {};
   D.rows.filter(r => r.row_date && r.row_date <= end).forEach(r => {
     const s = D.sessions.find(x => x.id === r.session_id);
-    if (!s) return;
+    if (!s || s.is_replant) return;   // replants never add planted ha
     const k = norm(s.commodity);
     out[k] = (out[k] || 0) + num(r.hectares);
   });
@@ -178,7 +178,7 @@ function cropping(D, season, month, reforecasts = {}) {
   const byCrop = {};
   const bucket = name => byCrop[norm(name)] ||= { crop: name, planHa: 0, plantedHa: 0, outHa: 0, fcHa: 0, yieldTarget: [] };
   ents.forEach(e => {
-    const mine = D.sessions.filter(s => s.crop_plan_entry_id ? s.crop_plan_entry_id === e.id
+    const mine = D.sessions.filter(s => !s.is_replant).filter(s => s.crop_plan_entry_id ? s.crop_plan_entry_id === e.id
       : (s.field_name === e.paddock_name && (s.sub_block || '') === (e.sub_block || '') && phase(s.season_label) === phase(e.season_label)));
     const planted = mine.reduce((t, s) => t + (haBy[s.id] || 0), 0);
     const out = num(e.area_loss_ha);
@@ -228,11 +228,11 @@ function fieldNotes(D, month) {
     const last = sRows[sRows.length - 1]?.row_date || (s.updated_at || '').slice(0, 10);
     const where = `${s.field_name}${s.sub_block ? ' · ' + s.sub_block : ''}`;
     const who = s.operator_default || 'Planting operator';
-    if (s.notes && inM(first)) out.push({ id: `s-${s.id}`, date: first, where, crop: s.commodity, who, kind: 'Session opened', text: s.notes });
-    sRows.filter(r => r.notes && inM(r.row_date)).forEach((r, i) => out.push({ id: `r-${s.id}-${r.row_date}-${i}`, date: r.row_date, where, crop: s.commodity, who: r.operator || who, kind: `Daily entry · ${Math.round(num(r.hectares))} ha`, text: r.notes }));
+    if (s.notes && inM(first)) out.push({ id: `s-${s.id}`, date: first, where, crop: s.commodity, who, kind: s.is_replant ? 'Replant opened' : 'Session opened', text: s.notes });
+    sRows.filter(r => r.notes && inM(r.row_date)).forEach((r, i) => out.push({ id: `r-${s.id}-${r.row_date}-${i}`, date: r.row_date, where, crop: s.commodity, who: r.operator || who, kind: `${s.is_replant ? 'Replant' : 'Daily entry'} · ${Math.round(num(r.hectares))} ha`, text: r.notes }));
     if (s.closing_notes && s.status === 'closed' && inM(last)) {
       const ha = sRows.reduce((t, r) => t + num(r.hectares), 0);
-      out.push({ id: `c-${s.id}`, date: last, where, crop: s.commodity, who, kind: `Session closed · ${Math.round(ha)} ha`, text: s.closing_notes });
+      out.push({ id: `c-${s.id}`, date: last, where, crop: s.commodity, who, kind: `${s.is_replant ? 'Replant closed' : 'Session closed'} · ${Math.round(ha)} ha`, text: s.closing_notes });
     }
   });
   return out.sort((a, b) => a.date.localeCompare(b.date));

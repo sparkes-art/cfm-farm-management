@@ -45,11 +45,11 @@ const MODULE_LOADERS = {
     return { mount: m.mountRecommendations, unmount: m.unmountRecommendations };
   },
   agronomy: async () => {
-    const m = await import('../modules/agronomy/agronomy.js?v=1796930000000');
+    const m = await import('../modules/agronomy/agronomy.js?v=1797080000000');
     return { mount: m.mountAgronomy, unmount: m.unmountAgronomy };
   },
   operations: async () => {
-    const m = await import('../modules/operations/operations.js?v=1794969436166');
+    const m = await import('../modules/operations/operations.js?v=1797080000000');
     return {
       mount: (container) => m.mount(container),
       unmount: () => {}
@@ -64,11 +64,11 @@ const MODULE_LOADERS = {
     return { mount: m.mountBudget, unmount: m.unmountBudget };
   },
   'management-report': async () => {
-    const m = await import('../modules/management-report/management-report.js?v=1796940000000');
+    const m = await import('../modules/management-report/management-report.js?v=1797080000000');
     return { mount: m.mountManagementReport, unmount: m.unmountManagementReport };
   },
   'monthly-report': async () => {
-    const m = await import('../modules/monthly-report/monthly-report.js?v=1797070000000');
+    const m = await import('../modules/monthly-report/monthly-report.js?v=1797080000000');
     return { mount: m.mountMonthlyReport, unmount: m.unmountMonthlyReport };
   },
   acquisitions: async () => {

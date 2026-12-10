@@ -86,8 +86,8 @@ async function loadExtra(force) {
   catch { standsMissing = true; }
   let sessions = [], rows = [];
   try {
-    const all = await dbSelect('planting_sessions', `farm_id=eq.${farmId}&status=eq.closed&select=id,season_label,field_name,sub_block,commodity,variety,crop_plan_entry_id`);
-    sessions = all.filter(s => seasonOf(s.season_label) === season);
+    const all = await dbSelect('planting_sessions', `farm_id=eq.${farmId}&status=eq.closed&select=id,season_label,field_name,sub_block,commodity,variety,crop_plan_entry_id,is_replant`);
+    sessions = all.filter(s => seasonOf(s.season_label) === season && !s.is_replant);   // replants never add planted ha
     for (let i = 0; i < sessions.length; i += 60) {
       const ids = sessions.slice(i, i + 60).map(s => s.id).join(',');
       rows.push(...await dbSelect('planting_rows', `session_id=in.(${ids})&select=session_id,row_date,hectares`));

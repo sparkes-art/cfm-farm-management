@@ -92,6 +92,9 @@ function _sessionRows(sessionId) { return _allRows[sessionId] || []; }
 function _sessionTotalHa(sessionId) {
   return (_allRows[sessionId] || []).reduce((t, r) => t + (parseFloat(r.hectares) || 0), 0);
 }
+// Area that counts as planted: replant sessions re-sow failed or damaged ground already counted,
+// so they never add hectares (their seed is still real usage in stocktake)
+function _countedHa(s) { return s?.is_replant ? 0 : _sessionTotalHa(s.id); }
 
 function _sessionTotalBags(sessionId) {
   return (_allRows[sessionId] || []).reduce((t, r) => t + (parseInt(r.cotton_bags) || 0), 0);
@@ -151,7 +154,7 @@ function _renderList() {
   const season = getActiveSeason();
 
   // Summary stats
-  const totalHa    = _sessions.reduce((t, s) => t + _sessionTotalHa(s.id), 0);
+  const totalHa    = _sessions.reduce((t, s) => t + _countedHa(s), 0);
   const openCount  = _sessions.filter(s => s.status === 'open').length;
 
   // Crop plan total ha for active season
@@ -1411,7 +1414,7 @@ async function _confirmDeleteSession(session) {
           s.crop_plan_entry_id === cpId &&
           s.status === 'closed'
         );
-        const siblingHa = siblings.reduce((t, s) => t + _sessionTotalHa(s.id), 0);
+        const siblingHa = siblings.reduce((t, s) => t + _countedHa(s), 0);
         if (siblings.length === 0) {
           // No more closed sessions — revert to budget status with no planted_ha
           await dbUpdate('crop_plan_entries', cpId, { planted_ha: null, status: 'budget' });
@@ -1570,8 +1573,8 @@ function _showCloseSessionModal(session) {
             session.crop_plan_entry_id = cpId;
           }
         }
-        if (cpId) {
-          // Sum ha across ALL closed sessions linked to this crop plan entry
+        if (cpId && !session.is_replant) {
+          // Sum ha across ALL closed sessions linked to this crop plan entry (replants excluded)
           // Also pick up sibling sessions that share paddock+season but may not have cpId stored yet
           const siblingHa = _sessions
             .filter(s => {
@@ -1582,8 +1585,8 @@ function _showCloseSessionModal(session) {
               const siblMatch = _findCropPlan(s.field_name, s.sub_block, s.season_label);
               return siblMatch?.id === cpId;
             })
-            .reduce((t, s) => t + _sessionTotalHa(s.id), 0);
-          const plantedHa = siblingHa > 0 ? siblingHa : _sessionTotalHa(session.id) || null;
+            .reduce((t, s) => t + _countedHa(s), 0);
+          const plantedHa = siblingHa > 0 ? siblingHa : _countedHa(session) || null;
           if (plantedHa != null) {
             const cpUpdates = { planted_ha: plantedHa, status: 'planted' };
             // Use actual variety/commodity from rows — most accurate record of what was planted

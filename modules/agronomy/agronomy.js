@@ -6,7 +6,7 @@ import { dbSelect, dbInsert, dbUpdate, dbDelete, dbUpsert } from '../../js/supab
 import { getActiveFarm, getActiveSeason }         from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal, formatDate }            from '../../js/ui.js?v=1794969436166';
 import { loadCommodities, getCropTypes }           from '../../js/commodities.js?v=1794969436166';
-import { renderCropPlanView } from './crop-plan.js?v=1796930000000';
+import { renderCropPlanView } from './crop-plan.js?v=1797080000000';
 
 // Deduplicated crop type names across all commodities — for the crop plan dropdown.
 // Cotton Irrigated appears once even though it may exist under both Cotton Lint and Cotton Seed.
@@ -720,7 +720,7 @@ async function renderReporting() {
       const kpb    = parseFloat(r.kg_per_bag) || parseFloat(s.kg_per_bag) || 0;
       const bags   = parseFloat(r.cotton_bags) || 0;
       const bulkKg = parseFloat(r.bulk_kg) || 0;
-      g.ha += parseFloat(r.hectares) || 0;
+      if (!s.is_replant) g.ha += parseFloat(r.hectares) || 0;   // replant: seed counts, area doesn't
       g.kg += bulkKg > 0 ? bulkKg : (bags * kpb);
     });
 
@@ -881,9 +881,9 @@ async function syncCropPlanFromOps() {
 
   try {
     // Load all closed sessions for this farm
-    const sessions = await dbSelect('planting_sessions',
+    const sessions = (await dbSelect('planting_sessions',
       `farm_id=eq.${farm.id}&status=eq.closed&order=created_at.asc`
-    );
+    )).filter(s => !s.is_replant);   // replants never add planted ha
     // Load all planting rows
     const allRowSets = sessions.length
       ? await Promise.all(sessions.map(s =>

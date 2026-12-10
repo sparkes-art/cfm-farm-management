@@ -2302,11 +2302,11 @@ async function _loadPlanForecast(farm, season) {
   const [entries, stands, sessions, reports] = await Promise.all([
     dbSelect('crop_plan_entries', `farm_id=eq.${farm.id}&select=*`).catch(() => []),
     dbSelect('crop_stands', `farm_id=eq.${farm.id}&select=*`).catch(() => []),
-    dbSelect('planting_sessions', `farm_id=eq.${farm.id}&status=eq.closed&select=id,season_label,field_name,sub_block,commodity,crop_plan_entry_id`).catch(() => []),
+    dbSelect('planting_sessions', `farm_id=eq.${farm.id}&status=eq.closed&select=id,season_label,field_name,sub_block,commodity,crop_plan_entry_id,is_replant`).catch(() => []),
     dbSelect('monthly_reports', `farm_id=eq.${farm.id}&season=eq.${season}&select=report_month,content&order=report_month.desc&limit=1`).catch(() => []),
   ]);
   out.reforecast = reports[0]?.content?.cropping?.reforecasts || {};
-  const ses = sessions.filter(s => seasonOf(s.season_label) === season);
+  const ses = sessions.filter(s => seasonOf(s.season_label) === season && !s.is_replant);   // replants never add planted ha
   let rows = [];
   for (let i = 0; i < ses.length; i += 60) {
     const ids = ses.slice(i, i + 60).map(s => s.id).join(',');
