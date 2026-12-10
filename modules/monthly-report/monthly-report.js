@@ -11,12 +11,12 @@ import { dbSelect, dbInsert, dbUpdate, uploadFile, subscribeTable } from '../../
 import { getActiveFarm, getActiveSeason, getSession, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast } from '../../js/ui.js?v=1794969436166';
 import { buildReportData, monthLabel, monthShort, seasonMonths } from './report-data.js?v=1796970000000';
-import { renderPages, printDocument, PAGE_CSS } from './report-pages.js?v=1796970000000';
+import { renderPages, printDocument, PAGE_CSS } from './report-pages.js?v=1796990000000';
 
 const SECTIONS = [
   { key: 'summary',   label: 'Summary & what changed', needs: c => !c.summary?.text },
   { key: 'season',    label: 'Season & weather' },
-  { key: 'outlook',   label: 'BOM seasonal outlook', needs: c => c.outlook?.rain === undefined || c.outlook?.rain === '' },
+  { key: 'outlook',   label: 'Seasonal outlook', needs: c => c.outlook?.rain === undefined || c.outlook?.rain === '' },
   { key: 'water',     label: 'Water' },
   { key: 'cropping',  label: 'Cropping, field & agronomist notes', needs: c => !c.cropping?.text },
   { key: 'yield',     label: 'Yield zones', needs: c => !c.yield?.image },
@@ -179,10 +179,15 @@ function _drawSection(write) {
         + area('season', 'text', 'Commentary', 'How the season is tracking and what the rain meant for operations.');
       break; }
     case 'outlook':
-      body = `<div id="mr-bom"><p class="mr-help">Checking the latest Bureau of Meteorology outlook…</p></div>
-        <p class="mr-help">Period and issue date fill in from BOM. The three chances below are for the farm itself: read them off the BOM map (click the farm's location) at <a href="https://www.bom.gov.au/climate/outlooks/#/rainfall/median/seasonal/0" target="_blank" rel="noopener">bom.gov.au/climate/outlooks</a>.</p>
-        <div class="mr-row">${txtIn('outlook', 'period', 'Outlook period', 'Dec to Feb')}${txtIn('outlook', 'issued', 'Issued', 'late November')}</div>
-        <div class="mr-row">${numIn('outlook', 'rain', 'Chance of above-median rain (%)', 'min="0" max="100"')}${numIn('outlook', 'tmax', 'Chance of above-median max temp (%)', 'min="0" max="100"')}${numIn('outlook', 'tmin', 'Chance of above-median min temp (%)', 'min="0" max="100"')}</div>`
+      body = `<div id="mr-ecmwf"><p class="mr-help">Getting the ECMWF seasonal forecast for the farm…</p></div>
+        <div id="mr-bom"><p class="mr-help">Checking the latest Bureau of Meteorology outlook…</p></div>
+        <div class="mr-row">${txtIn('outlook', 'period', 'Outlook period', 'Dec to Feb')}${txtIn('outlook', 'issued', 'Issued', 'ECMWF, 10 Dec 2026')}</div>
+        <div class="mr-row">${numIn('outlook', 'rain', 'Chance of above-average rain (%)', 'min="0" max="100"')}${numIn('outlook', 'tmean', 'Chance of above-average temperature (%)', 'min="0" max="100"')}</div>
+        <details style="margin:4px 0 10px"><summary class="mr-help" style="cursor:pointer">Using BOM's map figures instead (max / min temperature)</summary>
+          <p class="mr-help">Read the farm's chances off <a href="https://www.bom.gov.au/climate/outlooks/#/rainfall/median/seasonal/0" target="_blank" rel="noopener">the BOM map</a>, enter them here, and set the source below to BOM.</p>
+          <div class="mr-row">${numIn('outlook', 'tmax', 'Chance of above-median max temp (%)', 'min="0" max="100"')}${numIn('outlook', 'tmin', 'Chance of above-median min temp (%)', 'min="0" max="100"')}</div>
+          ${txtIn('outlook', 'source', 'Source shown in the report', 'ECMWF SEAS5 via Open-Meteo')}
+        </details>`
         + area('outlook', 'text', 'What it means for the farm', 'e.g. supports dryland yields but raises waterlogging risk on the low blocks.', 3);
       break;
     case 'water': {
@@ -240,9 +245,47 @@ function _drawSection(write) {
   main.innerHTML = `<div class="mr-sechead"><h2>${SECTIONS.indexOf(s) + 1} · ${s.label}</h2>${include}</div>${body}`;
   if (!write) main.querySelectorAll('input,textarea,button').forEach(x => { if (!x.closest('.mr-keepon')) x.disabled = true; });
   _wireSection(main);
-  if (s.key === 'outlook') _loadBom(main, write);
+  if (s.key === 'outlook') { _loadEcmwf(main, write); _loadBom(main, write); }
 }
 
+
+
+// ── ECMWF seasonal forecast for the farm (on demand, at report time) ──────────
+let _ecmwfCache = {};
+function _nextMonth(m) { const [y, mm] = m.split('-').map(Number); return mm === 12 ? `${y + 1}-01` : `${y}-${String(mm + 1).padStart(2, '0')}`; }
+async function _loadEcmwf(main, write) {
+  const box = main.querySelector('#mr-ecmwf'); if (!box) return;
+  const f = getActiveFarm() || {};
+  const lat = f.settings?.latitude, lon = f.settings?.longitude;
+  if (lat == null || lon == null) { box.innerHTML = `<p class="mr-help" style="color:#9A5B13">This farm has no latitude / longitude in Farm Settings, so the ECMWF forecast can't be fetched.</p>`; return; }
+  const start = _nextMonth(_month);
+  const key = `${lat},${lon},${start}`;
+  try {
+    if (!_ecmwfCache[key]) {
+      const r = await fetch(`/.netlify/functions/seasonal-outlook?lat=${lat}&lon=${lon}&start=${start}`);
+      _ecmwfCache[key] = await r.json();
+    }
+  } catch (e) { _ecmwfCache[key] = { ok: false, error: e.message }; }
+  const E = _ecmwfCache[key];
+  if (!E?.ok) { box.innerHTML = `<p class="mr-help" style="color:#9A5B13">Couldn't get the ECMWF forecast just now${E?.error ? ` (${esc(E.error)})` : ''}. Use the BOM figures below instead.</p>`; return; }
+  const issued = `ECMWF, ${new Date(E.fetchedAt).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const apply = () => {
+    const set = (k, v) => { _set('outlook', k, v); const el = main.querySelector(`#f-outlook-${k}`); if (el) el.value = v; };
+    set('period', E.period); set('issued', issued); set('rain', E.rain); set('tmean', E.temp); set('source', E.source);
+  };
+  const o = _content.outlook || {};
+  if (write && (o.rain === undefined || o.rain === '' || o.rain === null)) apply();
+  const cur = _content.outlook || {};
+  const differs = cur.rain !== E.rain || cur.tmean !== E.temp || cur.period !== E.period;
+  box.innerHTML = `<section class="mr-card"><div class="mr-cardhead"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2F6B4F" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg><b>ECMWF seasonal forecast</b><span>${esc(E.period)} · for the farm's location · ${E.members} model runs</span></div>
+    <div class="mr-cardbody">
+      <div class="mr-kv"><span>Rain above average</span><b>${E.rain}% chance</b><span>Forecast vs average</span><b>${n0(E.rainForecastMm)} vs ${n0(E.rainClimateMm)} mm</b>
+        <span>Temperature above average</span><b>${E.temp}% chance</b><span>Average temperature</span><b>${E.tempAnomalyC >= 0 ? '+' : ''}${E.tempAnomalyC}°C</b></div>
+      ${write && differs ? `<p class="mr-help" style="margin:8px 0 0">The figures below differ from this forecast. <button class="mr-link" id="mr-ecmwf-apply">Use the ECMWF figures</button></p>` : ''}
+      <p class="mr-help" style="margin:8px 0 0">Chance that the ${esc(E.period)} total (rain) or average (temperature) beats the model's own long-term average, from ${E.members} ECMWF SEAS5 runs. Data: Open-Meteo, CC BY 4.0. BOM's outlook is below as a cross-check.</p>
+    </div></section>`;
+  box.querySelector('#mr-ecmwf-apply')?.addEventListener('click', () => { apply(); _loadEcmwf(main, write); });
+}
 
 // ── BOM seasonal outlook: pre-fill period, issue date and the farm's state lines ──
 let _bomCache = null;
@@ -268,15 +311,18 @@ async function _loadBom(main, write) {
   const B = _bomCache;
   if (!B?.ok) { box.innerHTML = `<p class="mr-help" style="color:#9A5B13">Couldn't reach the BOM outlook just now${B?.error ? ` (${esc(B.error)})` : ''}. Enter the period and issue date by hand.</p>`; return; }
   const o = _content.outlook || {};
-  // First time (or nothing entered): fill period and issue date straight in
-  if (write && !o.period && !o.issued && (B.period || B.issued)) {
+  // First time (or nothing entered): fill period and issue date — only where the farm has no
+  // coordinates, since otherwise the ECMWF forecast for the farm fills them
+  const f = getActiveFarm() || {};
+  const hasCoords = f.settings?.latitude != null && f.settings?.longitude != null;
+  if (write && !hasCoords && !o.period && !o.issued && (B.period || B.issued)) {
     if (B.period) _set('outlook', 'period', B.period);
     if (B.issued) _set('outlook', 'issued', B.issued);
     const pi = main.querySelector('#f-outlook-period'), ii = main.querySelector('#f-outlook-issued');
     if (pi && B.period) pi.value = B.period; if (ii && B.issued) ii.value = B.issued;
   }
   const cur = _content.outlook || {};
-  const newer = cur.issued && B.issued && cur.issued !== B.issued;
+  const newer = !/ecmwf/i.test(cur.source || cur.issued || '') && cur.issued && B.issued && cur.issued !== B.issued;
   const regs = _farmRegions();
   const lines = regs.length ? regs.flatMap(r => (B.regions?.[r] || []).map(t => ({ r, t }))) : Object.entries(B.regions || {}).flatMap(([r, ts]) => ts.map(t => ({ r, t })));
   const uniq = [...new Map(lines.map(x => [x.t, x])).values()].slice(0, 6);
