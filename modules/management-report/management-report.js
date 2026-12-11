@@ -1138,14 +1138,14 @@ async function _renderOther(toMonth) {
     const el = cell('act', r.id);
     if (el) {
       el.innerHTML = `<button class="mgmt-oi-act" data-oi-drill="${r.id}" title="Show Xero transactions">${fC(amt)}</button>`;
-      el.querySelector('button').addEventListener('click', () => _openOtherDrill(r, from, to));
+      el.querySelector('button').addEventListener('click', () => _openOtherDrill(r, from, to, amt));
     }
     const v = cell('var', r.id); if (v) v.innerHTML = _varSpan(Math.round(amt - yb));
   });
   const ta1 = cell('act', 'total'); if (ta1) ta1.textContent = fC(ta);
   const tv = cell('var', 'total'); if (tv) tv.innerHTML = mapped.length === c.rows.length ? _varSpan(Math.round(ta - tbm)) : `${_varSpan(Math.round(ta - tbm))}<div class="mgmt-fc-note">mapped lines only</div>`;
 }
-async function _openOtherDrill(r, from, to) {
+async function _openOtherDrill(r, from, to, plAmt = null) {
   const c = _otherCtx;
   const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
   openModal({
@@ -1158,12 +1158,13 @@ async function _openOtherDrill(r, from, to) {
         const d = await resp.json();
         if (!d.ok) { box.textContent = `Couldn't read Xero: ${d.error || 'unknown error'}`; return; }
         const t = d.transactions || [];
-        if (!t.length) { box.innerHTML = '<div style="color:var(--hint)">No invoices or money received on this account in the period. Manual journals show in the P&amp;L total but not in this list.</div>'; return; }
+        const TYPES = { ACCREC: 'Invoice', RECEIVE: 'Received', CREDIT: 'Credit note', JOURNAL: 'Journal' };
+        if (!t.length) { box.innerHTML = `<div style="color:var(--hint)">Xero returned no invoices, receipts, credit notes or journals on this account in the period${plAmt ? `, though the P&amp;L shows ${fC(plAmt)}. It may be posted another way (e.g. an overpayment or prepayment); check the account in Xero` : ''}.</div>`; return; }
         const sum = t.reduce((a, x) => a + _num(x.amount), 0);
         box.innerHTML = `<table class="mgmt-table"><thead><tr><th>Date</th><th>Type</th><th>Contact</th><th>Reference</th><th>Description</th><th class="num">Amount (ex GST)</th></tr></thead><tbody>
-          ${t.map(x => `<tr><td>${fmtD(x.date)}</td><td>${x.type === 'ACCREC' ? 'Invoice' : 'Received'}</td><td>${esc(x.contact)}</td><td>${esc(x.reference)}</td><td style="font-size:11px;color:var(--hint)">${esc(x.description)}</td><td class="num">${fC(x.amount)}</td></tr>`).join('')}
-          <tr class="mgmt-table-total"><td colspan="5">Total</td><td class="num">${fC(sum)}</td></tr></tbody></table>
-          <div style="font-size:11px;color:var(--hint);margin-top:6px">Invoices and money received only; manual journals are in the P&amp;L figure but not listed here.</div>`;
+          ${t.map(x => `<tr><td>${fmtD(x.date)}</td><td>${TYPES[x.type] || esc(x.type)}</td><td>${esc(x.contact)}</td><td>${esc(x.reference)}</td><td style="font-size:11px;color:var(--hint)">${esc(x.description)}</td><td class="num">${fC(x.amount)}</td></tr>`).join('')}
+          <tr class="mgmt-table-total"><td colspan="5">Total</td><td class="num">${fC(sum)}</td></tr>
+          ${plAmt != null && Math.abs(plAmt - sum) >= 1 ? `<tr><td colspan="5" style="color:var(--hint)">Profit &amp; Loss figure (difference ${fC(plAmt - sum)} posted another way, e.g. an overpayment)</td><td class="num">${fC(plAmt)}</td></tr>` : ''}</tbody></table>`;
       } catch (e) { box.textContent = `Couldn't read Xero: ${e.message}`; }
     },
   });

@@ -83,6 +83,7 @@ function parseXeroDate(val) {
   if (!val) return null;
   const ms = val.match(/\/Date\((\d+)/);
   if (ms) return new Date(parseInt(ms[1])).toISOString().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}/.test(val)) return val.slice(0, 10);
   const d = new Date(val);
   if (!isNaN(d)) return d.toISOString().slice(0, 10);
   return val;
@@ -209,7 +210,7 @@ exports.handler = async (event) => {
         const msMatch = rawDate.match(/\/Date\((\d+)/);
         const date    = msMatch
           ? new Date(parseInt(msMatch[1])).toISOString().slice(0, 10)
-          : new Date(rawDate).toISOString().slice(0, 10);
+          : /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : new Date(rawDate).toISOString().slice(0, 10);
 
         // Strict date guard — drop anything outside [fromDate, toDate]
         if (date < fromDate || date > toDate) return;
@@ -219,7 +220,7 @@ exports.handler = async (event) => {
 
         // Skip bank transfers (no contact) — these are internal movements, not real expenses
         // SPEND with no contact = bank-to-bank transfer that happens to touch this account
-        if ((docType === 'SPEND' || docType === 'RECEIVE') && !contact) return;
+        if (docType === 'SPEND' && !contact) return;
 
         // Determine if line amounts are tax-inclusive at the document level.
         // Xero P&L always reports ex-GST; we must match that so drilldown totals
@@ -249,24 +250,57 @@ exports.handler = async (event) => {
       };
 
       if (income) {
-        // Income: sales invoices (ACCREC) + receive-money bank transactions; amounts positive = income
+        // Income: everything that hits the account on the P&L — sales invoices (less credit notes),
+        // receive-money bank transactions (with or without a contact) and manual journals.
+        // Paged (100 per page) so line items are included and nothing is cut off.
         const [fy, fm, fd] = fromDate.split('-').map(Number);
         const [ty, tm, td] = toDate.split('-').map(Number);
         const where = `Date >= DateTime(${fy},${fm},${fd}) && Date <= DateTime(${ty},${tm},${td})`;
-        const invUrl = new URL('https://api.xero.com/api.xro/2.0/Invoices');
-        invUrl.searchParams.set('Type', 'ACCREC');
-        invUrl.searchParams.set('Statuses', 'AUTHORISED,PAID');
-        invUrl.searchParams.set('DateFrom', fromDate);
-        invUrl.searchParams.set('DateTo', toDate);
-        invUrl.searchParams.set('unitdp', '4');
-        const invData = await xeroGet(invUrl.toString(), accessToken, tenantId, 3, forceRefresh);
-        for (const inv of (invData?.Invoices || [])) extractLines(inv, 'ACCREC', 'Date', 'Contact');
-        const btUrl = new URL('https://api.xero.com/api.xro/2.0/BankTransactions');
-        btUrl.searchParams.set('Type', 'RECEIVE');
-        btUrl.searchParams.set('where', where);
-        btUrl.searchParams.set('page', '1');
-        const btData = await xeroGet(btUrl.toString(), accessToken, tenantId, 3, forceRefresh);
-        for (const bt of (btData?.BankTransactions || [])) extractLines(bt, 'RECEIVE', 'Date', 'Contact');
+        const paged = async (path, set, key) => {
+          const out = [];
+          for (let page = 1; page <= 20; page++) {
+            const u = new URL(`https://api.xero.com/api.xro/2.0/${path}`);
+            Object.entries(set).forEach(([k, v]) => u.searchParams.set(k, v));
+            u.searchParams.set('page', String(page));
+            const d = await xeroGet(u.toString(), accessToken, tenantId, 3, forceRefresh);
+            const rows = d?.[key] || [];
+            out.push(...rows);
+            if (rows.length < 100) break;
+          }
+          return out;
+        };
+        const safe = async (label, fn) => { try { await fn(); } catch (e) { console.warn(`[xero-account-txns] ${label} skipped: ${e.message}`); } };
+
+        await safe('invoices', async () => {
+          const invs = await paged('Invoices', { Type: 'ACCREC', Statuses: 'AUTHORISED,PAID', where, unitdp: '4' }, 'Invoices');
+          for (const inv of invs) extractLines(inv, 'ACCREC', 'Date', 'Contact');
+        });
+        await safe('credit notes', async () => {
+          const cns = await paged('CreditNotes', { where: `${where} && Type == "ACCRECCREDIT" && (Status == "AUTHORISED" || Status == "PAID")` }, 'CreditNotes');
+          const before = transactions.length;
+          for (const cn of cns) extractLines(cn, 'CREDIT', 'Date', 'Contact');
+          for (let i = before; i < transactions.length; i++) {   // credit notes reduce income
+            const t = transactions[i]; t.amount = -t.amount; t.debit = t.amount > 0 ? t.amount : 0; t.credit = t.amount < 0 ? -t.amount : 0;
+          }
+        });
+        await safe('bank receipts', async () => {
+          const bts = await paged('BankTransactions', { where: `${where} && Type == "RECEIVE" && Status == "AUTHORISED"` }, 'BankTransactions');
+          for (const bt of bts) extractLines(bt, 'RECEIVE', 'Date', 'Contact');
+        });
+        await safe('manual journals', async () => {
+          const mjs = await paged('ManualJournals', { where: `${where} && Status == "POSTED"` }, 'ManualJournals');
+          for (const mj of mjs) {
+            const date = parseXeroDate(mj.Date);
+            if (!date || date < fromDate || date > toDate) continue;
+            for (const line of (mj.JournalLines || [])) {
+              if (line.AccountID !== accountId && line.AccountCode !== accountCode) continue;
+              const amount = -(parseFloat(line.LineAmount) || 0);   // credits to an income account are income
+              if (!amount) continue;
+              transactions.push({ date, type: 'JOURNAL', contact: '', reference: mj.Narration || '', description: line.Description || mj.Narration || '',
+                                  debit: amount > 0 ? amount : 0, credit: amount < 0 ? -amount : 0, amount });
+            }
+          }
+        });
       } else {
         // 1. Bills (ACCPAY) — supplier bills / purchase invoices
         const invUrlPay = new URL('https://api.xero.com/api.xro/2.0/Invoices');
