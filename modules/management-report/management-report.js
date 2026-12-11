@@ -23,7 +23,8 @@ let _plan = null;          // Crop plan forecast by crop type: { byType: Map, un
 let _live = null;         // Livestock cards: { wrap, rows, invoices, items, moves, season, write }
 
 export function unmountManagementReport() {
-  _subs.forEach(s => { try { s.unsubscribe(); } catch(e) {} });
+  // subscribeTable returns an unsubscribe function
+  _subs.forEach(s => { try { typeof s === 'function' ? s() : s?.unsubscribe?.(); } catch(e) {} });
   _subs = [];
   _modal?.remove();
   _modal = null;
@@ -38,13 +39,16 @@ export async function mountManagementReport(container) {
   await _render(container);
 
   if (farm) {
-    _subs.push(subscribeTable('mgmt_income',      farm.id, () => _render(container)));
-    _subs.push(subscribeTable('mgmt_crop_types',  farm.id, () => _render(container)));
-    _subs.push(subscribeTable('invoices',         farm.id, () => _render(container)));
-    _subs.push(subscribeTable('harvest_records',  farm.id, () => _render(container)));
-    _subs.push(subscribeTable('stock_movements',  farm.id, () => _render(container)));
-    _subs.push(subscribeTable('management_comments', farm.id, () => _reloadLiveComments()));
-    _subs.push(subscribeTable('crop_plan_entries', farm.id, () => _render(container)));
+    // Only redraw while the Management Report is still on screen
+    const live = () => container.isConnected && container.querySelector('#mgmt-wrap');
+    const rerender = () => { if (live()) _render(container); };
+    _subs.push(subscribeTable('mgmt_income',      farm.id, rerender));
+    _subs.push(subscribeTable('mgmt_crop_types',  farm.id, rerender));
+    _subs.push(subscribeTable('invoices',         farm.id, rerender));
+    _subs.push(subscribeTable('harvest_records',  farm.id, rerender));
+    _subs.push(subscribeTable('stock_movements',  farm.id, rerender));
+    _subs.push(subscribeTable('management_comments', farm.id, () => { if (live()) _reloadLiveComments(); }));
+    _subs.push(subscribeTable('crop_plan_entries', farm.id, rerender));
   }
 }
 
