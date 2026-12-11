@@ -22,10 +22,47 @@ let _carried = null;      // Carried Over Income: { el, rows, invoices, season, 
 let _plan = null;          // Crop plan forecast by crop type: { byType: Map, unbudgeted: [] }
 let _live = null;         // Livestock cards: { wrap, rows, invoices, items, moves, season, write }
 
+// ── CFM format: shade every column whose heading is a budget figure ─────────
+// Works on any .mgmt-table (header rows with colspans included); re-applied whenever the report redraws.
+function _shadeBudgetCols(root) {
+  root.querySelectorAll('table.mgmt-table').forEach(t => {
+    const head = t.tHead; if (!head) return;
+    const cols = new Set();
+    [...head.rows].forEach(r => {
+      let c = 0;
+      [...r.cells].forEach(cell => {
+        const span = cell.colSpan || 1, txt = cell.textContent.trim();
+        if (/budget/i.test(txt) && !/vs\.? budget|variance/i.test(txt)) for (let i = 0; i < span; i++) cols.add(c + i);
+        c += span;
+      });
+    });
+    if (!cols.size) return;
+    [...t.tBodies].forEach(tb => [...tb.rows].forEach(r => {
+      let c = 0;
+      [...r.cells].forEach(cell => {
+        const span = cell.colSpan || 1;
+        // only shade cells that sit wholly inside budget columns
+        let all = true; for (let i = 0; i < span; i++) if (!cols.has(c + i)) all = false;
+        cell.classList.toggle('mgmt-bcol', all && span === 1);
+        c += span;
+      });
+    }));
+  });
+}
+let _shadeObs = null;
+function _watchBudgetShading(wrap) {
+  _shadeObs?.disconnect();
+  let pending = false;
+  const run = () => { pending = false; _shadeObs.disconnect(); _shadeBudgetCols(wrap); _shadeObs.observe(wrap, { childList: true, subtree: true }); };
+  _shadeObs = new MutationObserver(() => { if (!pending) { pending = true; requestAnimationFrame(run); } });
+  run();
+}
+
 export function unmountManagementReport() {
   // subscribeTable returns an unsubscribe function
   _subs.forEach(s => { try { typeof s === 'function' ? s() : s?.unsubscribe?.(); } catch(e) {} });
   _subs = [];
+  _shadeObs?.disconnect(); _shadeObs = null;
   _modal?.remove();
   _modal = null;
   _activeTabs     = {};
@@ -37,6 +74,7 @@ export async function mountManagementReport(container) {
   const farm = getActiveFarm();
   await loadCommodities(farm?.id);
   await _render(container);
+  const mw = container.querySelector('#mgmt-wrap'); if (mw) _watchBudgetShading(mw);
 
   if (farm) {
     // Only redraw while the Management Report is still on screen
@@ -769,10 +807,10 @@ function _farmingGroupCardInner(groupName, rows, invoices, harvestRows, season) 
     <table class="mgmt-table">
       <thead><tr>
         <th>Crop Type</th>
-        <th class="num">Area (ha)</th>
-        <th class="num">Yield</th>
-        <th class="num">Production</th>
-        <th class="num">Income ($)</th>
+        <th class="num">Budget area (ha)</th>
+        <th class="num">Budget yield</th>
+        <th class="num">Budget production</th>
+        <th class="num">Budget income ($)</th>
         ${write ? '<th></th>' : ''}
       </tr></thead>
       <tbody>
@@ -949,14 +987,14 @@ function _farmingCardInner(row, invoices, harvestRows, season) {
     <table class="mgmt-table">
       <thead><tr>
         <th>Crop Type</th>
-        <th class="num">Area (ha)</th>
-        <th class="num">Yield (${row.unit}/ha)</th>
+        <th class="num">Budget area (ha)</th>
+        <th class="num">Budget yield (${row.unit}/ha)</th>
         <th class="num">Budget (${row.unit})</th>
         <th class="num">Forecast ha</th>
         <th class="num">Δ ha</th>
         <th class="num">Forecast (${row.unit})</th>
         <th class="num">Harvested (${harvestUnit})</th>
-        <th class="num">Income ($)</th>
+        <th class="num">Budget income ($)</th>
         ${write ? '<th></th>' : ''}
       </tr></thead>
       <tbody>
@@ -2938,16 +2976,20 @@ function _css() {
       --mgmt-blue:     #1a5fb4;
       --mgmt-row-alt:  rgba(0,0,0,.04);
       --mgmt-unpriced: rgba(0,0,0,.08);
+      --mgmt-head:     #0b4a6f;   /* CFM heading blue */
+      --mgmt-budget-bg: #eceef1;  /* budget columns */
     }
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) {
         --mgmt-row-alt:  rgba(255,255,255,.06);
         --mgmt-unpriced: rgba(255,255,255,.12);
+        --mgmt-budget-bg: rgba(255,255,255,.07);
       }
     }
     :root[data-theme="dark"] {
       --mgmt-row-alt:  rgba(255,255,255,.06);
       --mgmt-unpriced: rgba(255,255,255,.12);
+      --mgmt-budget-bg: rgba(255,255,255,.07);
     }
 
     /* Layout */
@@ -3043,6 +3085,11 @@ function _css() {
       text-align: left;
     }
     .mgmt-table th.num { text-align: right; }
+    /* CFM format: blue heading rows with white text; budget columns grey */
+    .mgmt-table thead th { background: var(--mgmt-head) !important; color: #fff !important; border-bottom: 1px solid var(--mgmt-head); }
+    .mgmt-table thead th * { color: inherit !important; }
+    .mgmt-table thead tr + tr th { border-top: 1px solid rgba(255,255,255,.18); }
+    .mgmt-table td.mgmt-bcol { background: var(--mgmt-budget-bg) !important; }
     .mgmt-table td {
       padding: 8px 12px; border-bottom: 1px solid var(--border-light);
       color: var(--ink);
