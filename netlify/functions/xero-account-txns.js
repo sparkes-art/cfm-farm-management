@@ -272,20 +272,21 @@ exports.handler = async (event) => {
         const safe = async (label, fn) => { try { await fn(); } catch (e) { console.warn(`[xero-account-txns] ${label} skipped: ${e.message}`); } };
 
         await safe('invoices', async () => {
-          const invs = await paged('Invoices', { Type: 'ACCREC', Statuses: 'AUTHORISED,PAID', where, unitdp: '4' }, 'Invoices');
-          for (const inv of invs) extractLines(inv, 'ACCREC', 'Date', 'Contact');
+          // Type in the where clause: Xero ignores the Type parameter when a where clause is given
+          const invs = await paged('Invoices', { Statuses: 'AUTHORISED,PAID', where: `${where} && Type == "ACCREC"`, unitdp: '4' }, 'Invoices');
+          for (const inv of invs.filter(i => i.Type === 'ACCREC')) extractLines(inv, 'ACCREC', 'Date', 'Contact');
         });
         await safe('credit notes', async () => {
           const cns = await paged('CreditNotes', { where: `${where} && Type == "ACCRECCREDIT" && (Status == "AUTHORISED" || Status == "PAID")` }, 'CreditNotes');
           const before = transactions.length;
-          for (const cn of cns) extractLines(cn, 'CREDIT', 'Date', 'Contact');
+          for (const cn of cns.filter(c => c.Type === 'ACCRECCREDIT')) extractLines(cn, 'CREDIT', 'Date', 'Contact');
           for (let i = before; i < transactions.length; i++) {   // credit notes reduce income
             const t = transactions[i]; t.amount = -t.amount; t.debit = t.amount > 0 ? t.amount : 0; t.credit = t.amount < 0 ? -t.amount : 0;
           }
         });
         await safe('bank receipts', async () => {
           const bts = await paged('BankTransactions', { where: `${where} && Type == "RECEIVE" && Status == "AUTHORISED"` }, 'BankTransactions');
-          for (const bt of bts) extractLines(bt, 'RECEIVE', 'Date', 'Contact');
+          for (const bt of bts.filter(b => b.Type === 'RECEIVE')) extractLines(bt, 'RECEIVE', 'Date', 'Contact');
         });
         await safe('manual journals', async () => {
           const mjs = await paged('ManualJournals', { where: `${where} && Status == "POSTED"` }, 'ManualJournals');
