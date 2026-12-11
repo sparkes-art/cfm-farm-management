@@ -358,6 +358,8 @@ async function _render(container) {
       tab.classList.add('active');
       card.querySelectorAll('.mgmt-tab-panel').forEach(p => { p.hidden = p.dataset.tab !== tabKey; });
       if (incId) _activeTabs[incId] = tabKey;
+      const aside = card.querySelector('[data-live-comments]');
+      if (aside) _renderLiveComments({ id: aside.dataset.liveComments }, _getYtdMonth());
       // Render YTD panel on first open
       if (tabKey === 'ytd') {
         const panel = card.querySelector('.mgmt-ytd-panel');
@@ -1212,7 +1214,7 @@ function _renderSummary(toMonth) {
   const mon = _MONTHS[toMonth - 1];
   const money = v => v == null ? '<span class="mgmt-dim">—</span>' : fC(v);
   const vr = v => v == null || Math.round(v) === 0 ? '<span class="mgmt-dim">—</span>' : _varSpan(Math.round(v));
-  const comments = key => (_live?.comments || []).filter(x => x.row_key === `income:${key}`);
+  const comments = key => _commentsFor(key);
   const cIcon = key => { const n = comments(key).length; return n ? `<span class="mgmt-sum-c" title="${n} comment${n === 1 ? '' : 's'}">${n}</span>` : ''; };
   const pill = (id, txt, v) => { const el = c.wrap.querySelector(`[data-pill="${id}"]`); if (!el) return;
     el.className = `mgmt-pill ${v == null || Math.round(v) === 0 ? '' : v > 0 ? 'mgmt-pill--up' : 'mgmt-pill--down'}`;
@@ -1224,7 +1226,8 @@ function _renderSummary(toMonth) {
     if (!cs.length) { el.innerHTML = '<span class="mgmt-dim">No comments yet</span>'; return; }
     const x = cs[0], who = _live?.profiles?.[x.created_by] || 'Unknown user';
     const tag = x.month ? `${_MONTHS[parseInt(x.month.slice(5)) - 1]} ${x.month.slice(2, 4)}` : '';
-    el.innerHTML = `<b>${esc(who)}</b>${tag ? ` · ${tag}` : ''}: ${esc(x.comment.split('\n')[0])}`;
+    const where = _commentTab(x) !== 'economics' ? `${_TAB_LABEL[_commentTab(x)] || _commentTab(x)} · ` : '';
+    el.innerHTML = `${esc(where)}<b>${esc(who)}</b>${tag ? ` · ${tag}` : ''}: ${esc(x.comment.split('\n')[0])}`;
     el.title = x.comment;
   });
 
@@ -1372,17 +1375,9 @@ async function _renderCattleCosts(row, card, toMonth, S) {
     const per = (v, n) => n ? fC(v / n) : '—';
     // Unmapped lines have no Xero actual, so they're left out of the variances (marked *)
     const star = mapped.length < lines.length ? `<span title="Variance covers the ${mapped.length} of ${lines.length} cost lines mapped to Xero">*</span>` : '';
-    // One row per cost line with a budget or spend (nil lines left out to keep it short)
-    const costRow = c => {
-      const a = actBy[c.id], hasA = a != null;
-      return `<tr><td class="mgmt-table-label">${esc(c.name)}</td><td class="num">${c.budget_amount != null ? fC(bud(c)) : '—'}</td><td class="num">${c.budget_amount != null ? fC(btd(c)) : '—'}</td>
-        <td class="num">${hasA ? fC(a) : '<span class="mgmt-dim" title="Not mapped to a Xero account">—</span>'}</td><td class="num">${hasA && c.budget_amount != null ? _varSpan(Math.round(btd(c) - a)) : '—'}</td></tr>`;
-    };
-    const shown = lines.filter(c => bud(c) || actBy[c.id]);
+    // Economics shows the cost total only; the Costs tab has the lines
     gmBody.innerHTML = `
-      <tr class="mgmt-table-group"><td colspan="5">Direct costs</td></tr>
-      ${shown.map(costRow).join('')}
-      <tr><td class="mgmt-table-label" style="font-weight:600">Less direct costs</td><td class="num">${fC(totB)}</td><td class="num">${fC(totT)}</td><td class="num" style="font-weight:600">${fC(totA)}</td><td class="num">${_varSpan(Math.round(totTm - totA))}${star}</td></tr>
+      <tr><td class="mgmt-table-label">Less direct costs <span class="mgmt-dim" style="font-size:10px">(see Costs tab)</span></td><td class="num">${fC(totB)}</td><td class="num">${fC(totT)}</td><td class="num" style="font-weight:600">${fC(totA)}</td><td class="num">${_varSpan(Math.round(totTm - totA))}${star}</td></tr>
       <tr class="mgmt-table-total"><td>Gross margin</td><td class="num">${fC(gmY)}</td><td class="num">${fC(gmT)}</td><td class="num">${fC(gmA)}</td><td class="num">${_varSpan(Math.round((S.act.dollars - S.budT.dollars) + (totTm - totA)))}${star}</td></tr>
       <tr><td class="mgmt-table-label">Gross margin $/hd sold</td><td class="num">${per(gmY, S.budY.head)}</td><td class="num">${per(gmT, S.budT.head)}</td><td class="num" style="font-weight:600">${per(gmA, S.act.head)}</td><td class="num">—</td></tr>`;
   }
@@ -3068,13 +3063,31 @@ function _monthKey(season, m) {
   return `${m >= 7 ? y : y + 1}-${String(m).padStart(2, '0')}`;
 }
 
+// One comment thread per tab. Economics (and cards without tabs) keep the original key
+// 'income:<id>', so comments made before threads were split stay where they were;
+// other tabs use 'income:<id>#<tab>'.
+const _TAB_LABEL = { economics: 'Economics', costs: 'Costs', classes: 'Sales by class', herd: 'Herd', ytd: 'YTD', pipeline: 'Sales pipeline', croptypes: 'Crop types' };
+const _commentKey = (id, tab) => tab && tab !== 'economics' ? `income:${id}#${tab}` : `income:${id}`;
+const _commentsFor = (id) => (_live?.comments || []).filter(c => c.row_key === `income:${id}` || String(c.row_key || '').startsWith(`income:${id}#`));
+const _commentTab = c => String(c.row_key || '').split('#')[1] || 'economics';
 function _renderLiveComments(row, toMonth) {
   const L = _live;
   const box = L?.wrap.querySelector(`[data-live-comments="${row.id}"]`);
   if (!box) return;
   const me = getSession()?.user?.id || null;
-  const key = `income:${row.id}`;
+  const card = box.closest('.mgmt-card');
+  const tabs = card ? [...card.querySelectorAll('.mgmt-tab')] : [];
+  const tab = tabs.find(t => t.classList.contains('active'))?.dataset.tab || 'economics';
+  const key = _commentKey(row.id, tab);
   const list = (L.comments || []).filter(c => c.row_key === key);
+  // comment count on each tab
+  tabs.forEach(t => {
+    const n = (L.comments || []).filter(c => c.row_key === _commentKey(row.id, t.dataset.tab)).length;
+    let b = t.querySelector('.mgmt-tab-c');
+    if (!n) { b?.remove(); return; }
+    if (!b) { b = document.createElement('span'); b.className = 'mgmt-tab-c'; t.appendChild(b); }
+    b.textContent = n; b.title = `${n} comment${n === 1 ? '' : 's'} on this tab`;
+  });
   const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const when = ts => {
     const d = new Date(ts);
@@ -3082,10 +3095,10 @@ function _renderLiveComments(row, toMonth) {
   };
   const monthTag = mk => mk ? `${MONTHS[parseInt(mk.slice(5)) - 1]} ${mk.slice(2, 4)}` : '';
   box.innerHTML = `
-    <div class="mgmt-lc-head">Comments <span>${list.length || ''}</span></div>
+    <div class="mgmt-lc-head">Comments${tabs.length ? ` · ${esc(_TAB_LABEL[tab] || tab)}` : ''} <span>${list.length || ''}</span></div>
     ${L.write ? `
     <div class="mgmt-lc-new">
-      <textarea class="mgmt-input mgmt-lc-text" rows="2" placeholder="Add a comment for ${MONTHS[toMonth - 1]}…"></textarea>
+      <textarea class="mgmt-input mgmt-lc-text" rows="2" placeholder="Add a comment on ${tabs.length ? esc((_TAB_LABEL[tab] || tab).toLowerCase()) + ' ' : ''}for ${MONTHS[toMonth - 1]}…"></textarea>
       <button class="mgmt-btn mgmt-btn--primary mgmt-lc-post">Post</button>
     </div>` : ''}
     <div class="mgmt-lc-list">
@@ -3430,6 +3443,7 @@ function _css() {
     .mgmt-pill--down { background: rgba(192,57,43,.1); color: var(--mgmt-red); }
     .mgmt-info { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border); color: var(--hint); font-size: 10px; font-style: italic; font-weight: 700; font-family: Georgia, serif; cursor: help; flex-shrink: 0; }
     .mgmt-dim { color: var(--hint); }
+    .mgmt-tab-c { display: inline-block; margin-left: 5px; min-width: 14px; padding: 0 4px; border-radius: 8px; background: var(--mgmt-head); color: #fff; font-size: 9.5px; font-weight: 700; line-height: 14px; text-align: center; vertical-align: 1px; }
     .mgmt-cost-tools { display: flex; gap: 8px; padding: 10px 12px 12px; }
     .mgmt-cost-table td:first-child { white-space: nowrap; }
     @media (max-width: 900px) { .mgmt-card-header { flex-wrap: wrap !important; } .mgmt-card-header > div:first-child { width: auto; flex: 1; } .mgmt-lastc { display: none; } }
