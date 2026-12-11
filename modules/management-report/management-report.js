@@ -17,7 +17,7 @@ import {
 let _subs   = [];
 let _modal  = null;   // currently open modal element
 let _activeTabs    = {}; // incomeId → active tab name
-let _collapsedCards = {}; // cardId → true if collapsed
+let _openCards = {}; // cardId → true if opened (cards start collapsed; remembered while on the page)
 let _carried = null;      // Carried Over Income: { el, rows, invoices, season, farm, write }
 let _plan = null;          // Crop plan forecast by crop type: { byType: Map, unbudgeted: [] }
 let _live = null;         // Livestock cards: { wrap, rows, invoices, items, moves, season, write }
@@ -66,7 +66,7 @@ export function unmountManagementReport() {
   _modal?.remove();
   _modal = null;
   _activeTabs     = {};
-  _collapsedCards = {};
+  _openCards = {};
 }
 
 export async function mountManagementReport(container) {
@@ -91,7 +91,7 @@ export async function mountManagementReport(container) {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-const fC = (n, dp = 0) => n != null && !isNaN(n) ? formatCurrency(n, dp) : '—';
+const fC = (n, dp = 0) => n != null && !isNaN(n) ? (n < 0 && Math.abs(n) >= 0.5 * Math.pow(10, -dp) ? '−' + formatCurrency(-n, dp) : formatCurrency(Math.abs(n) < 0.5 * Math.pow(10, -dp) ? 0 : n, dp)) : '—';
 const fN = (n, dp = 0) => n != null && !isNaN(n) ? formatNumber(n, dp)   : '—';
 const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const monthName = m => m ? ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][m-1] : null;
@@ -199,17 +199,14 @@ async function _render(container) {
       </div>
     </div>
 
-    <!-- KPI strip -->
-    <div class="mgmt-kpi-strip">
-      ${_kpiTile('Farming Income (budget)', fC(farmingBudget), 'white')}
-      ${_plan?.byType.size ? _kpiTile('Farming Income (forecast)', fC(farmingForecast), farmingForecast >= farmingBudget ? '#86efac' : '#fca5a5') : ''}
-      ${_kpiTile('Other Income (budget)',   fC(otherBudget),   '#93c5fd')}
-      ${_kpiTile('Total Revenue (budget)',  fC(totalBudget),   '#86efac')}
-      ${_kpiTile('Carried over income (below line)', fC(carryoverBudget), '#fcd34d')}
-    </div>
-
     <!-- Body -->
     <div class="mgmt-body">
+
+      <!-- SUMMARY -->
+      <div class="mgmt-section">
+        <div class="mgmt-section-header"><span class="mgmt-section-label">Income summary</span><span class="mgmt-section-hint" id="mgmt-sum-hint"></span></div>
+        <div class="mgmt-card" id="mgmt-summary" style="overflow-x:auto"></div>
+      </div>
 
       <!-- FARMING INCOME -->
       <div class="mgmt-section">
@@ -240,19 +237,30 @@ async function _render(container) {
           <span class="mgmt-section-label">Carried Over Income <span class="mgmt-below-line">below the line</span></span>
           ${write ? `<button class="mgmt-add-btn mgmt-add-btn--amber" data-carried-add="1">+ Add line</button>` : ''}
         </div>
-        <div class="mgmt-carryover-note">
-          Prior-season crop on hand at the start of this season. Sales are picked up from invoices for that crop year and are kept out of farming income.
-        </div>
-        <div class="mgmt-card mgmt-card--carryover mgmt-card--live"><div class="mgmt-live-grid mgmt-live-grid--narrow">
-          <div class="mgmt-live-main" id="mgmt-carried" style="overflow-x:auto"></div>
-          <aside class="mgmt-live-comments" data-live-comments="group-carryover"></aside>
-        </div></div>
+        ${(() => { const shut = !_openCards['card-carried']; return `
+        <div class="mgmt-card mgmt-card--carryover mgmt-card--live ${shut ? 'mgmt-card--collapsed' : ''}" id="card-carried">
+          <div class="mgmt-card-header">
+            <div><div class="mgmt-card-title">Carried over</div><div class="mgmt-card-sub">${esc(carryoverRows.flatMap(r => r.cropTypes.map(c => `${c.crop_type} ${c.crop_year || ''}`.trim())).join(' · ') || 'No lines yet')}</div></div>
+            <div class="mgmt-lastc" data-lastc="group-carryover"></div>
+            <div class="mgmt-card-actions">
+              <span class="mgmt-pill" data-pill="card-carried"></span>
+              <span class="mgmt-info" title="Prior-season crop on hand at the start of this season. Sales are picked up from invoices tagged with that crop year and are kept out of farming income. Budget to date follows each line's sale period.">i</span>
+              <button class="mgmt-collapse-btn" data-collapse="card-carried" title="${shut ? 'Expand' : 'Collapse'}">${shut ? '▼' : '▲'}</button>
+            </div>
+          </div>
+          <div class="mgmt-card-collapsible" ${shut ? 'hidden' : ''}><div class="mgmt-live-grid mgmt-live-grid--narrow">
+            <div class="mgmt-live-main" id="mgmt-carried" style="overflow-x:auto"></div>
+            <aside class="mgmt-live-comments" data-live-comments="group-carryover"></aside>
+          </div></div>
+        </div>`; })()}
       </div>
 
     </div>
   `;
 
   // ── Wire events ─────────────────────────────────────────────────────────────
+  _sumCtx = { wrap, units: _summaryUnits(farmingRows, farm), invoices, season, farm, hasOther: otherRows.length > 0 };
+  _sumOther = null; _sumCarried = null;
   _carried = { el: wrap.querySelector('#mgmt-carried'), rows: carryoverRows, invoices, season, farm, write };
   _renderCarried(_ytdMonthNow(wrap));
   _live = { wrap, rows: farmingRows.filter(_isLivestockRow), invoices, items: liveItems, moves: liveMoves, season, farm, write,
@@ -262,6 +270,7 @@ async function _render(container) {
   _otherCtx = { wrap, rows: otherRows, farm, season };
   wrap.querySelectorAll('[data-oi-map]').forEach(b => b.addEventListener('click', () => { const r = otherRows.find(x => x.id === b.dataset.oiMap); if (r) _openOtherMap(r); }));
   _renderOther(_ytdMonthNow(wrap));
+  _renderSummary(_ytdMonthNow(wrap));
   wrap.querySelector('[data-carried-add]')?.addEventListener('click', () => _openCarriedLineModal(null));
 
   wrap.querySelector('#mgmt-load-budget')?.addEventListener('click', () => _openBudgetLoad(farm, season, incomeRows, cropTypeRows));
@@ -326,9 +335,14 @@ async function _render(container) {
       card.classList.toggle('mgmt-card--collapsed', isNowCollapsed);
       btn.textContent = isNowCollapsed ? '▼' : '▲';
       btn.title       = isNowCollapsed ? 'Expand' : 'Collapse';
-      _collapsedCards[cardId] = isNowCollapsed;
+      _openCards[cardId] = !isNowCollapsed;
     });
   });
+  // Clicking anywhere on a card header (not its buttons) opens/closes it
+  wrap.querySelectorAll('.mgmt-card-header').forEach(h => h.addEventListener('click', e => {
+    if (e.target.closest('button, a, select, input')) return;
+    h.querySelector('.mgmt-collapse-btn')?.click();
+  }));
 
   // Tab clicks
   wrap.querySelectorAll('.mgmt-tab').forEach(tab => {
@@ -488,7 +502,7 @@ async function _render(container) {
     });
   }
 
-  if (ytdSel) ytdSel.addEventListener('change', () => { _refreshYtd(); _renderCarried(_getYtdMonth()); _renderLivestock(_getYtdMonth()); _renderAllComments(_getYtdMonth()); _renderOther(_getYtdMonth()); });
+  if (ytdSel) ytdSel.addEventListener('change', () => { _refreshYtd(); _renderCarried(_getYtdMonth()); _renderLivestock(_getYtdMonth()); _renderAllComments(_getYtdMonth()); _renderOther(_getYtdMonth()); _renderSummary(_getYtdMonth()); });
   // Run once on mount to set initial chip states
   setTimeout(_refreshYtd, 0);
 }
@@ -717,7 +731,7 @@ function _farmingGroupCardInner(groupName, rows, invoices, harvestRows, season) 
         </tr>
       </tbody>
     </table>
-    ${anyPlan ? `<div class="mgmt-live-note">Forecast area = planted ha plus any of the plan not yet planted (plan ha where nothing is planted), less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price: contracted volume at the average contract price, the rest at the 30-day average market price (budget price where there's no market price).</div>` : ''}`;
+`;
 
   // ── Sales Pipeline tab: combined view ─────────────────────────────────────
   const totalBudgetProd = memberData.reduce((s, d) => s + d.totalBudgetProd, 0);
@@ -849,7 +863,7 @@ function _farmingGroupCardInner(groupName, rows, invoices, harvestRows, season) 
     rows.map(r => r.name).join(' + '),
   ].filter(Boolean).join(' · ');
 
-  const isCollapsed = !!_collapsedCards[groupId];
+  const isCollapsed = !_openCards[groupId];
 
   return `
     <div class="mgmt-card mgmt-card--group ${isCollapsed ? 'mgmt-card--collapsed' : ''}" id="${groupId}">
@@ -858,11 +872,10 @@ function _farmingGroupCardInner(groupName, rows, invoices, harvestRows, season) 
           <div class="mgmt-card-title">${esc(groupName)}</div>
           ${headerSub ? `<div class="mgmt-card-sub">${headerSub}</div>` : ''}
         </div>
+        <div class="mgmt-lastc" data-lastc="${groupId}"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <span class="mgmt-badge mgmt-badge-budget">${fC(totalBudget)} budgeted</span>
-          ${anyPlan ? `<span class="mgmt-badge" style="background:#f5f3ff;color:#5b21b6;border:1px solid #ddd6fe">${fC(totalForecast)} forecast</span>` : ''}
-          ${totalActual > 0 ? `<span class="mgmt-badge mgmt-badge-actual">${fC(totalActual)} received</span>` : ''}
-          <span class="mgmt-ytd-chip" data-ytd-income="${groupId}">YTD</span>
+          <span class="mgmt-pill" data-pill="${groupId}"></span>
+          ${anyPlan ? `<span class="mgmt-info" title="${esc(_FC_NOTE)}">i</span>` : ''}
           <button class="mgmt-collapse-btn" data-collapse="${groupId}" title="${isCollapsed ? 'Expand' : 'Collapse'}">${isCollapsed ? '▼' : '▲'}</button>
         </div>
       </div>
@@ -889,6 +902,7 @@ function _farmingCard(row, invoices, harvestRows, season) {
   return _withComments(_farmingCardInner(row, invoices, harvestRows, season), row.id);
 }
 // Wrap a card's tabs and panels in the two-column layout with a comments panel on the right
+const _FC_NOTE = "Forecast area = planted ha plus any of the plan not yet planted (plan ha where nothing is planted), less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price: contracted volume at the average contract price, the rest at the 30-day average market price (budget price where there's no market price).";
 function _withComments(html, id) {
   const open = '<div class="mgmt-card-collapsible"';
   const i = html.indexOf(open);
@@ -977,7 +991,7 @@ function _farmingCardInner(row, invoices, harvestRows, season) {
         </tr>
       </tbody>
     </table>
-    ${hasPlan ? `<div class="mgmt-live-note">Forecast area = planted ha plus any of the plan not yet planted (plan ha where nothing is planted), less area taken out; permanent stands included. Yield is the latest Monthly Report reforecast where set, otherwise budget. Price: contracted volume at the average contract price, the rest at the 30-day average market price (budget price where there's no market price).</div>` : ''}`;
+`;
 
   // ── Sales Pipeline tab ─────────────────────────────────────────────────────
   const pipelineTab = _buildPipelineTab(row, matched, totalBudgetProd, budgetIncome);
@@ -1039,7 +1053,7 @@ function _farmingCardInner(row, invoices, harvestRows, season) {
       <button class="mgmt-add-btn mgmt-add-btn--sm" data-add-crop-type="${row.id}">+ Add Crop Type</button>
     </div>` : ''}`;
 
-  const cardCollapsed = !!_collapsedCards[`card-${row.id}`];
+  const cardCollapsed = !_openCards[`card-${row.id}`];
 
   return `
     <div class="mgmt-card ${cardCollapsed ? 'mgmt-card--collapsed' : ''}" id="card-${row.id}">
@@ -1048,12 +1062,10 @@ function _farmingCardInner(row, invoices, harvestRows, season) {
           <div class="mgmt-card-title">${esc(row.name)}</div>
           ${headerSub ? `<div class="mgmt-card-sub">${headerSub}</div>` : ''}
         </div>
+        <div class="mgmt-lastc" data-lastc="${row.id}"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <span class="mgmt-badge mgmt-badge-budget">${fC(budgetIncome)} budgeted</span>
-          ${hasPlan ? `<span class="mgmt-badge" style="background:#f5f3ff;color:#5b21b6;border:1px solid #ddd6fe">${fC(F.income)} forecast</span>` : ''}
-          ${hasHarvest ? `<span class="mgmt-badge" style="background:#f0fdf4;color:#166534;border:1px solid #bbf7d0">${fN(totalHarvestedQty,1)} ${harvestUnit} harvested</span>` : ''}
-          ${actualIncome > 0 ? `<span class="mgmt-badge mgmt-badge-actual">${fC(actualIncome)} received</span>` : ''}
-          <span class="mgmt-ytd-chip" data-ytd-income="${row.id}">YTD</span>
+          <span class="mgmt-pill" data-pill="card-${row.id}"></span>
+          ${hasPlan ? `<span class="mgmt-info" title="${esc(_FC_NOTE)}">i</span>` : ''}
           ${write ? `
             <button class="mgmt-icon-btn" data-edit-income="${row.id}" title="Edit commodity">Edit</button>
             <button class="mgmt-icon-btn mgmt-icon-btn--red" data-delete-income="${row.id}" title="Delete">&times;</button>
@@ -1086,8 +1098,20 @@ function _otherTable(rows, write) {
     if (sc?.length) { const ms = sc.map(x => x.month); return ms.length > 2 ? `${monthName(ms[0]).slice(0, 3)}–${monthName(ms[ms.length - 1]).slice(0, 3)}` : ms.map(m => monthName(m).slice(0, 3)).join(', '); }
     return r.expected_month ? monthName(r.expected_month) : 'Spread';
   };
+  const shut = !_openCards['card-other'];
   return `
-    <div class="mgmt-card mgmt-card--live"><div class="mgmt-live-grid mgmt-live-grid--narrow"><div class="mgmt-live-main" style="overflow-x:auto">
+    <div class="mgmt-card mgmt-card--live ${shut ? 'mgmt-card--collapsed' : ''}" id="card-other">
+      <div class="mgmt-card-header">
+        <div><div class="mgmt-card-title">Other income</div><div class="mgmt-card-sub">${esc(rows.map(r => r.name).join(' · '))}</div></div>
+        <div class="mgmt-lastc" data-lastc="group-other"></div>
+        <div class="mgmt-card-actions">
+          <span class="mgmt-pill" data-pill="card-other"></span>
+          <span class="mgmt-info" title="YTD actual is each line's mapped Xero income account on the Profit &amp; Loss (accrual, ex-GST) from the start of the farm's financial year to the end of the selected month. Click an actual to see the Xero transactions behind it.">i</span>
+          <button class="mgmt-collapse-btn" data-collapse="card-other" title="${shut ? 'Expand' : 'Collapse'}">${shut ? '▼' : '▲'}</button>
+        </div>
+      </div>
+      <div class="mgmt-card-collapsible" ${shut ? 'hidden' : ''}>
+      <div class="mgmt-live-grid mgmt-live-grid--narrow"><div class="mgmt-live-main" style="overflow-x:auto">
       <table class="mgmt-table mgmt-oi-table">
         <thead><tr>
           <th>Item</th>
@@ -1124,8 +1148,130 @@ function _otherTable(rows, write) {
           </tr>
         </tbody>
       </table>
-      <div class="mgmt-live-note" data-oi-note>YTD actual is each line's mapped Xero income account on the Profit &amp; Loss (accrual, ex-GST) from the start of the farm's financial year to the end of the selected month. Click an actual to see the Xero transactions behind it.</div>
-    </div><aside class="mgmt-live-comments" data-live-comments="group-other"></aside></div></div>`;
+      <div class="mgmt-live-note" data-oi-note hidden></div>
+    </div><aside class="mgmt-live-comments" data-live-comments="group-other"></aside></div></div>
+    </div>`;
+}
+
+// ── Income summary (top of the report) ───────────────────────────────────────
+// One row per commodity card, then farming subtotal, other income, total revenue and
+// carried over (below the line). Budget / forecast / YTD budget / YTD actual / variances.
+// Also fills each card header's variance pill and latest-comment line.
+let _sumCtx = null, _sumOther = null, _sumCarried = null;
+function _summaryUnits(farmingRows, farm) {
+  const units = [], done = new Set();
+  const add = (name, rows, cardId, ckey) => { rows.forEach(r => done.add(r.id)); units.push({ name, rows, cardId, ckey }); };
+  getDisplayGroups(farm?.id).forEach(e => {
+    if (e.type === 'single') {
+      farmingRows.filter(r => r.name === e.commodity.name && !done.has(r.id)).forEach(r => add(r.name, [r], `card-${r.id}`, r.id));
+    } else {
+      const names = getCommodityNamesForGroup(e.groupName);
+      const rows = farmingRows.filter(r => names.includes(r.name) && !done.has(r.id));
+      if (rows.length === 1) add(rows[0].name, rows, `card-${rows[0].id}`, rows[0].id);
+      else if (rows.length) { const gid = `group-${e.groupName.replace(/\s+/g, '-').toLowerCase()}`; add(e.groupName, rows, gid, gid); }
+    }
+  });
+  farmingRows.filter(r => !done.has(r.id)).forEach(r => add(r.name, [r], `card-${r.id}`, r.id));
+  return units;
+}
+function _schedShare(row, toMonth) {
+  let sc = row.payment_schedule; if (typeof sc === 'string') { try { sc = JSON.parse(sc); } catch { sc = null; } }
+  if (!sc?.length) return null;
+  const toIdx = _SEASON_MONTHS.indexOf(toMonth);
+  return sc.filter(x => _SEASON_MONTHS.indexOf(x.month) <= toIdx).reduce((t, x) => t + _num(x.pct), 0) / 100;
+}
+function _unitFigures(u, toMonth) {
+  const c = _sumCtx;
+  const [, end] = _seasonWindow(c.season, toMonth);
+  if (u.rows.length === 1 && _isLivestockRow(u.rows[0])) {
+    const r = u.rows[0];
+    const budget = _liveBudget(r).dollars;
+    let act = null;
+    if (_live?.items) { const A = _liveActuals(_live, r, toMonth); act = Object.values(A.byMob).reduce((t, m) => t + m.dollars, 0) + A.un.dollars; }
+    return { budget, forecast: budget, ytdBud: _liveBudget(r, toMonth).dollars, ytdAct: act };
+  }
+  let budget = 0, forecast = 0, anyPlan = false, ytdBud = null, ytdAct = 0;
+  u.rows.forEach(r => {
+    const prod = r.cropTypes.reduce((t, ct) => t + (ct.budget_production || (ct.area_ha && ct.budget_yield ? ct.area_ha * ct.budget_yield : 0)), 0);
+    const b = prod * _num(r.budget_price);
+    budget += b;
+    const f = _rowForecast(r); if (f.anyPlan) anyPlan = true; forecast += f.anyPlan ? f.income : b;
+    const sh = _schedShare(r, toMonth); if (sh != null) ytdBud = (ytdBud || 0) + b * sh;
+    ytdAct += _matchInvoices(c.invoices, r.name, c.season).filter(i => (i.invoice_date || '').slice(0, 10) <= end)
+      .reduce((t, i) => t + _num(i.gross_amount) + _num(i.total_quality_adj), 0);
+  });
+  return { budget, forecast: anyPlan ? forecast : null, ytdBud, ytdAct };
+}
+function _renderSummary(toMonth) {
+  const c = _sumCtx; if (!c?.wrap?.isConnected) return;
+  const box = c.wrap.querySelector('#mgmt-summary'); if (!box) return;
+  const mon = _MONTHS[toMonth - 1];
+  const money = v => v == null ? '<span class="mgmt-dim">—</span>' : fC(v);
+  const vr = v => v == null || Math.round(v) === 0 ? '<span class="mgmt-dim">—</span>' : _varSpan(Math.round(v));
+  const comments = key => (_live?.comments || []).filter(x => x.row_key === `income:${key}`);
+  const cIcon = key => { const n = comments(key).length; return n ? `<span class="mgmt-sum-c" title="${n} comment${n === 1 ? '' : 's'}">${n}</span>` : ''; };
+  const pill = (id, txt, v) => { const el = c.wrap.querySelector(`[data-pill="${id}"]`); if (!el) return;
+    el.className = `mgmt-pill ${v == null || Math.round(v) === 0 ? '' : v > 0 ? 'mgmt-pill--up' : 'mgmt-pill--down'}`;
+    el.textContent = txt; el.hidden = !txt; };
+  const sgn = v => `${v >= 0 ? '+' : '−'}${fC(Math.abs(Math.round(v)))}`;
+  // latest comment line on each card header
+  c.wrap.querySelectorAll('[data-lastc]').forEach(el => {
+    const cs = comments(el.dataset.lastc);
+    if (!cs.length) { el.innerHTML = '<span class="mgmt-dim">No comments yet</span>'; return; }
+    const x = cs[0], who = _live?.profiles?.[x.created_by] || 'Unknown user';
+    const tag = x.month ? `${_MONTHS[parseInt(x.month.slice(5)) - 1]} ${x.month.slice(2, 4)}` : '';
+    el.innerHTML = `<b>${esc(who)}</b>${tag ? ` · ${tag}` : ''}: ${esc(x.comment.split('\n')[0])}`;
+    el.title = x.comment;
+  });
+
+  const rows = [];
+  const tot = { budget: 0, forecast: 0, ytdBud: 0, ytdAct: 0, anyYtdBud: false, vari: 0, anyVar: false };
+  c.units.forEach(u => {
+    const f = _unitFigures(u, toMonth);
+    const fc = f.forecast ?? f.budget;
+    tot.budget += f.budget; tot.forecast += fc;
+    if (f.ytdBud != null) { tot.ytdBud += f.ytdBud; tot.anyYtdBud = true; }
+    tot.ytdAct += f.ytdAct || 0;
+    const ytdVar = f.ytdBud != null && f.ytdAct != null ? f.ytdAct - f.ytdBud : null;
+    if (ytdVar != null) { tot.vari += ytdVar; tot.anyVar = true; }
+    rows.push(`<tr data-go="${u.cardId}"><td>${esc(u.name)}</td><td class="num">${money(f.budget)}</td><td class="num">${money(f.forecast)}</td><td class="num">${f.forecast != null ? vr(f.forecast - f.budget) : '<span class="mgmt-dim">—</span>'}</td>
+      <td class="num">${money(f.ytdBud)}</td><td class="num">${money(f.ytdAct)}</td><td class="num">${vr(ytdVar)}</td><td class="mgmt-sum-cc">${cIcon(u.ckey)}</td></tr>`);
+    // card pill: YTD variance once there are sales, otherwise forecast vs budget
+    if (f.ytdAct && ytdVar != null) pill(u.cardId, `${sgn(ytdVar)} YTD`, ytdVar);
+    else if (f.forecast != null) pill(u.cardId, `${sgn(f.forecast - f.budget)} forecast`, f.forecast - f.budget);
+    else pill(u.cardId, `${fC(f.budget)} budget`, null);
+  });
+  const farm = { ...tot };
+  const totalRow = (label, t, cls) => `<tr class="${cls}"><td>${label}</td><td class="num">${fC(t.budget)}</td><td class="num">${fC(t.forecast)}</td><td class="num">${vr(t.forecast - t.budget)}</td>
+    <td class="num">${t.anyYtdBud ? fC(t.ytdBud) : '<span class="mgmt-dim">—</span>'}</td><td class="num">${fC(t.ytdAct)}</td><td class="num">${t.anyVar ? vr(t.vari) : '<span class="mgmt-dim">—</span>'}</td><td></td></tr>`;
+  if (c.units.length) rows.push(totalRow('Farming income', farm, 'mgmt-table-total'));
+  const O = _sumOther;
+  if (c.hasOther && O) {
+    const act = O.pending ? '<span class="mgmt-dim">…</span>' : O.act == null ? '<span class="mgmt-dim">—</span>' : fC(O.act);
+    const v = O.act != null ? O.act - O.ytdBudMapped : null;
+    rows.push(`<tr data-go="card-other"><td>Other income</td><td class="num">${fC(O.budget)}</td><td class="num">${fC(O.budget)}</td><td class="num"><span class="mgmt-dim">—</span></td>
+      <td class="num">${fC(O.ytdBud)}</td><td class="num">${act}</td><td class="num">${v != null && O.mapped < O.lines ? `<span title="Lines mapped to Xero only (${O.mapped} of ${O.lines})">${vr(v)}*</span>` : vr(v)}</td><td class="mgmt-sum-cc">${cIcon('group-other')}</td></tr>`);
+    tot.budget += O.budget; tot.forecast += O.budget; tot.ytdBud += O.ytdBud; tot.anyYtdBud = true; tot.ytdAct += O.act || 0;
+    if (v != null) { tot.vari += v; tot.anyVar = true; }
+    pill('card-other', v != null ? `${sgn(v)} YTD` : `${fC(O.budget)} budget`, v);
+    rows.push(totalRow('Total revenue', tot, 'mgmt-table-total mgmt-sum-grand'));
+  }
+  const K = _sumCarried;
+  if (K) {
+    rows.push(`<tr class="mgmt-sum-sep"><td colspan="8">Below the line</td></tr>`);
+    rows.push(`<tr data-go="card-carried"><td>Carried over</td><td class="num">${fC(K.budget)}</td><td class="num"><span class="mgmt-dim">—</span></td><td class="num"><span class="mgmt-dim">—</span></td>
+      <td class="num">${fC(K.btd)}</td><td class="num">${fC(K.sales)}</td><td class="num">${vr(K.vari)}</td><td class="mgmt-sum-cc">${cIcon('group-carryover')}</td></tr>`);
+    pill('card-carried', K.vari != null ? `${sgn(K.vari)} YTD` : `${fC(K.budget)} budget`, K.vari);
+  }
+  box.innerHTML = rows.length ? `<table class="mgmt-table mgmt-sum-table">
+    <thead><tr><th>Commodity</th><th class="num">Budget</th><th class="num">Forecast</th><th class="num">Forecast vs budget</th><th class="num">Budget to ${mon}</th><th class="num">Actual to ${mon}</th><th class="num">Variance to ${mon}</th><th></th></tr></thead>
+    <tbody>${rows.join('')}</tbody></table>` : '<div class="mgmt-empty"><div class="mgmt-empty-msg">No income added yet.</div></div>';
+  const hint = c.wrap.querySelector('#mgmt-sum-hint'); if (hint) hint.textContent = 'Click a row to open its detail';
+  box.querySelectorAll('tr[data-go]').forEach(tr => tr.addEventListener('click', () => {
+    const card = c.wrap.querySelector(`#${CSS.escape(tr.dataset.go)}`); if (!card) return;
+    if (card.classList.contains('mgmt-card--collapsed')) card.querySelector('.mgmt-collapse-btn')?.click();
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
 }
 
 // ── Other income: YTD budget + Xero actuals ──────────────────────────────────
@@ -1156,6 +1302,8 @@ async function _renderOther(toMonth) {
   c.rows.forEach(r => { const v = _otherYtdBudget(r, order, toMonth); tb += v; const el = cell('ytdb', r.id); if (el) el.textContent = fC(v); });
   const tEl = cell('ytdb', 'total'); if (tEl) tEl.textContent = fC(tb);
   const mapped = c.rows.filter(r => r.xero_account_id);
+  _sumOther = { budget: c.rows.reduce((t, r) => t + _num(r.budget_amount), 0), ytdBud: tb, act: null, ytdBudMapped: null, mapped: mapped.length, lines: c.rows.length, pending: mapped.length > 0 };
+  _renderSummary(toMonth);
   if (!mapped.length) return;
   const key = `${c.farm.id}|${from}|${to}`;
   let res = _xeroIncomeCache[key];
@@ -1169,8 +1317,9 @@ async function _renderOther(toMonth) {
   }
   if (_otherCtx !== c || _ytdMonthNow(c.wrap) !== toMonth) return;   // superseded
   if (!res.ok) {
+    _sumOther.pending = false; _sumOther.error = true; _renderSummary(toMonth);
     mapped.forEach(r => { const el = cell('act', r.id); if (el) el.innerHTML = '<span style="color:var(--red);font-size:11px">Xero unavailable</span>'; });
-    const n = c.wrap.querySelector('[data-oi-note]'); if (n) n.innerHTML = `Couldn't read Xero: ${esc(res.error || 'unknown error')}. Check the Xero connection in Farm Settings.`;
+    const n = c.wrap.querySelector('[data-oi-note]'); if (n) n.hidden = false; if (n) n.innerHTML = `Couldn't read Xero: ${esc(res.error || 'unknown error')}. Check the Xero connection in Farm Settings.`;
     return;
   }
   let ta = 0, tbm = 0;
@@ -1186,6 +1335,8 @@ async function _renderOther(toMonth) {
     const v = cell('var', r.id); if (v) v.innerHTML = _varSpan(Math.round(amt - yb));
   });
   const ta1 = cell('act', 'total'); if (ta1) ta1.textContent = fC(ta);
+  Object.assign(_sumOther, { act: ta, ytdBudMapped: tbm, pending: false });
+  _renderSummary(toMonth);
   const tv = cell('var', 'total'); if (tv) tv.innerHTML = mapped.length === c.rows.length ? _varSpan(Math.round(ta - tbm)) : `${_varSpan(Math.round(ta - tbm))}<div class="mgmt-fc-note">mapped lines only</div>`;
 }
 async function _openOtherDrill(r, from, to, plAmt = null) {
@@ -1309,6 +1460,7 @@ function _carryoverCard(row, invoices, season) {
           <div class="mgmt-card-title">${esc(row.name)}</div>
           ${headerSub ? `<div class="mgmt-card-sub">${headerSub}</div>` : ''}
         </div>
+        <div class="mgmt-lastc" data-lastc="${row.id}"></div>
         <div style="display:flex;gap:8px;align-items:center">
           <span class="mgmt-badge mgmt-badge-carryover">${fC(totalIncome)} budgeted</span>
           ${write ? `
@@ -1473,6 +1625,8 @@ function _renderCarried(toMonth) {
     <div class="mgmt-co-sub">Volume <span style="color:${vcol(vol)}">${sgn(Math.round(vol), fC)}</span>${volU != null ? ` (${sgn(volU, x => fN(x, 1))} ${esc(unit)})` : ''}</div>
     <div class="mgmt-co-sub">Price <span style="color:${vcol(price)}">${sgn(Math.round(price), fC)}</span>${perU != null ? ` (${sgn(perU, x => fC(x, 2))}/${esc(unit)})` : ''}</div>`;
 
+  _sumCarried = lines.length ? { budget: tot.budget, btd: tot.btd, sales: tot.sales, vari: tot.varOk ? tot.vari : null, left: tot.left } : null;
+  _renderSummary(toMonth);
   el.innerHTML = lines.length ? `
     <div>
       <table class="mgmt-table mgmt-co-table">
@@ -1714,8 +1868,8 @@ function _matchInvoices(invoices, commName, season) {
 function _varSpan(v) {
   const good  = v >= 0;
   const color = good ? 'var(--mgmt-green)' : 'var(--mgmt-red)';
-  const sign  = v >= 0 ? '+' : '';
-  return `<span style="color:${color};font-weight:600">${sign}${fC(v)}</span>`;
+  const sign  = v > 0 ? '+' : v < 0 ? '−' : '';
+  return `<span style="color:${color};font-weight:600">${sign}${fC(Math.abs(v))}</span>`;
 }
 
 // ── Empty state ───────────────────────────────────────────────────────────────
@@ -2300,7 +2454,7 @@ function _livestockCard(row, invoices, season) {
     bud.head && bud.kg ? `${fN(bud.kg / bud.head)} kg avg` : '',
     bud.kg ? `${fC(bud.dollars / bud.kg, 2)}/kg` : '',
   ].filter(Boolean).join(' · ');
-  const cardCollapsed = !!_collapsedCards[`card-${row.id}`];
+  const cardCollapsed = !_openCards[`card-${row.id}`];
   const tab = (k, label) => `<div class="mgmt-tab ${activeTab===k?'active':''}" data-tab="${k}" data-income="${row.id}">${label}</div>`;
   const panel = (k) => `<div class="mgmt-tab-panel" data-tab="${k}" data-live-panel="${k}" ${activeTab!==k?'hidden':''}></div>`;
   return `
@@ -2311,10 +2465,9 @@ function _livestockCard(row, invoices, season) {
           ${headerSub ? `<div class="mgmt-card-sub">${headerSub}</div>` : ''}
           ${row.notes ? `<div class="mgmt-live-cardnote">${esc(row.notes)}</div>` : ''}
         </div>
+        <div class="mgmt-lastc" data-lastc="${row.id}"></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <span class="mgmt-badge mgmt-badge-budget">${fC(bud.dollars)} budgeted</span>
-          ${actualIncome > 0 ? `<span class="mgmt-badge mgmt-badge-actual">${fC(actualIncome)} received</span>` : ''}
-          <span class="mgmt-ytd-chip" data-ytd-income="${row.id}">YTD</span>
+          <span class="mgmt-pill" data-pill="card-${row.id}"></span>
           ${write ? `
             <button class="mgmt-icon-btn" data-edit-income="${row.id}" title="Edit commodity">Edit</button>
             <button class="mgmt-icon-btn mgmt-icon-btn--red" data-delete-income="${row.id}" title="Delete">&times;</button>` : ''}
@@ -2774,6 +2927,7 @@ async function _reloadLiveComments() {
 function _renderAllComments(toMonth) {
   if (!_live?.wrap) return;
   _live.wrap.querySelectorAll('[data-live-comments]').forEach(box => _renderLiveComments({ id: box.dataset.liveComments }, toMonth));
+  _renderSummary(toMonth);
 }
 
 
@@ -3048,6 +3202,34 @@ function _css() {
       border-bottom: 1px solid var(--border);
     }
     .mgmt-card--collapsed .mgmt-card-header { border-bottom: none; }
+    /* Summary-first layout */
+    .mgmt-card-header { align-items: center !important; flex-wrap: nowrap !important; cursor: pointer; padding: 10px 16px !important; }
+    .mgmt-card-header > div:first-child { width: 240px; flex-shrink: 0; }
+    .mgmt-card-header .mgmt-card-title { font-size: 14px; }
+    .mgmt-card-header .mgmt-card-sub { font-size: 11px; }
+    .mgmt-card-actions, .mgmt-card-header > div:last-child { display: flex; gap: 8px; align-items: center; flex-shrink: 0; flex-wrap: nowrap !important; }
+    .mgmt-lastc { flex: 1; min-width: 0; font-size: 12px; color: var(--ink-mid, #44546a); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mgmt-lastc b { font-weight: 600; color: var(--ink); }
+    .mgmt-card:not(.mgmt-card--collapsed) > .mgmt-card-header .mgmt-lastc { visibility: hidden; }
+    .mgmt-card--collapsed .mgmt-card-header .mgmt-icon-btn { display: none; }
+    .mgmt-card--collapsed .mgmt-live-cardnote { display: none; }
+    .mgmt-pill { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; background: var(--mgmt-row-alt); color: var(--ink-mid, #44546a); }
+    .mgmt-pill--up { background: rgba(10,124,78,.1); color: var(--mgmt-green); }
+    .mgmt-pill--down { background: rgba(192,57,43,.1); color: var(--mgmt-red); }
+    .mgmt-info { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border); color: var(--hint); font-size: 10px; font-style: italic; font-weight: 700; font-family: Georgia, serif; cursor: help; flex-shrink: 0; }
+    .mgmt-dim { color: var(--hint); }
+    @media (max-width: 900px) { .mgmt-card-header { flex-wrap: wrap !important; } .mgmt-card-header > div:first-child { width: auto; flex: 1; } .mgmt-lastc { display: none; } }
+    .mgmt-sum-table tbody tr[data-go] { cursor: pointer; }
+    .mgmt-sum-table tbody tr[data-go]:hover td { background-color: var(--mgmt-row-alt); }
+    .mgmt-sum-table tbody tr[data-go]:hover td.mgmt-bcol { background: var(--mgmt-budget-bg) !important; filter: brightness(.97); }
+    .mgmt-sum-table td:first-child { font-weight: 600; }
+    .mgmt-sum-table .mgmt-sum-grand td { border-top: 2px solid var(--mgmt-head); }
+    .mgmt-sum-table .mgmt-sum-sep td { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--mgmt-amber); padding-top: 14px; border-bottom: 1px solid var(--border); font-weight: 700; }
+    .mgmt-sum-cc { width: 28px; text-align: center; }
+    .mgmt-sum-c { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--mgmt-head); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; }
+    .mgmt-section-hint { font-size: 11px; color: var(--hint); }
+    .mgmt-section { gap: 8px; }
+    .mgmt-section-header { min-height: 30px; }
     .mgmt-collapse-btn {
       background: none; border: 1px solid var(--border); border-radius: 4px;
       color: var(--hint); font-size: 10px; cursor: pointer;
@@ -3177,8 +3359,6 @@ function _css() {
     .mgmt-btn--ghost:hover { background: var(--border-light); }
 
     /* Group card (e.g. Cotton = Lint + Seed) */
-    .mgmt-card--group { border-color: #c5d8f0; }
-    .mgmt-card--group .mgmt-card-header { background: #f0f6ff; }
     .mgmt-card-group-members {
       font-size: 11px; color: var(--hint); margin-left: 8px;
       font-weight: 400;
