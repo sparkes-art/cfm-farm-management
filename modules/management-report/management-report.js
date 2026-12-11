@@ -1416,8 +1416,11 @@ function _renderCarried(toMonth) {
     const sh = _saleShareTo(l.ct, toMonth);
     t.budget += budget; t.sales += l.sales; t.left += l.price != null ? left * l.price : 0;
     t.btd += sh != null ? budget * sh : 0;
+    if (sh != null) { t.varOk = true; t.vari += l.sales - budget * sh; }
+    t.sold += l.sold; t.leftU += left; t.units = t.units == null ? l.unit : (t.units === l.unit ? t.units : '');
     return t;
-  }, { budget: 0, sales: 0, left: 0, btd: 0 });
+  }, { budget: 0, sales: 0, left: 0, btd: 0, vari: 0, varOk: false, sold: 0, leftU: 0, units: null });
+  const sub = txt => `<div class="mgmt-co-sub">${txt}</div>`;
 
   el.innerHTML = lines.length ? `
     <div>
@@ -1426,14 +1429,12 @@ function _renderCarried(toMonth) {
           <th>Crop type</th>
           <th>Crop year</th>
           <th class="num">On hand</th>
-          <th class="num">Budget $/unit</th>
           <th class="num">Budget $</th>
           <th class="num">Budget to ${mon}</th>
-          <th class="num">Sold to ${mon}</th>
           <th class="num">Sales to ${mon}</th>
+          <th class="num">Variance</th>
           <th class="num">Avg $/unit</th>
           <th class="num">Still to sell</th>
-          <th class="num">Still to sell $</th>
           <th>Expected</th>
         </tr></thead>
         <tbody>
@@ -1441,6 +1442,8 @@ function _renderCarried(toMonth) {
             const budget = l.units && l.price != null ? l.units * l.price : null;
             const left = Math.max(0, l.units - l.sold);
             const avg = l.sold ? l.sales / l.sold : null;
+            const sh = _saleShareTo(l.ct, toMonth);
+            const btd = sh != null && budget != null ? budget * sh : null;
             return `<tr>
               <td>
                 <div style="font-weight:600">${esc(l.cropType)}${write ? ` <span class="mgmt-inline-actions"><button class="mgmt-row-btn" data-carried-edit="${l.id}">Edit</button><button class="mgmt-row-btn mgmt-row-btn--red" data-carried-del="${l.id}" title="Delete line">&times;</button></span>` : ''}</div>
@@ -1448,26 +1451,23 @@ function _renderCarried(toMonth) {
               </td>
               <td>${esc(l.cropYear)}</td>
               <td class="num">${fN(l.units, 1)} ${esc(l.unit)}</td>
-              <td class="num">${l.price != null ? fC(l.price, 2) : '—'}</td>
-              <td class="num" style="color:var(--mgmt-amber)">${fC(budget)}</td>
-              <td class="num">${(() => { const sh = _saleShareTo(l.ct, toMonth); return sh != null && budget != null ? fC(budget * sh) : '—'; })()}</td>
-              <td class="num">${l.sold ? `${fN(l.sold, 1)} ${esc(l.unit)}` : '—'}</td>
-              <td class="num" style="color:var(--mgmt-green);font-weight:600" title="${esc(l.invoices.join(', '))}">${l.sales ? fC(l.sales) : '—'}${l.shared ? '<div style="font-size:10px;color:var(--hint);font-weight:400">shared by on-hand units</div>' : ''}</td>
+              <td class="num" style="color:var(--mgmt-amber)">${fC(budget)}${l.price != null ? sub(`@ ${fC(l.price, 2)}/${esc(l.unit)}`) : ''}</td>
+              <td class="num">${btd != null ? fC(btd) : '—'}${btd != null && l.price ? sub(`${fN(btd / l.price, 1)} ${esc(l.unit)}`) : ''}</td>
+              <td class="num" title="${esc(l.invoices.join(', '))}"><span style="color:var(--mgmt-green);font-weight:600">${l.sales ? fC(l.sales) : '—'}</span>${l.sold ? sub(`${fN(l.sold, 1)} ${esc(l.unit)} sold`) : ''}${l.shared ? sub('shared by on-hand units') : ''}</td>
+              <td class="num">${btd != null ? _varSpan(Math.round(l.sales - btd)) : '—'}</td>
               <td class="num">${avg != null ? fC(avg, 2) : '—'}</td>
-              <td class="num">${fN(left, 1)} ${esc(l.unit)}</td>
-              <td class="num">${l.price != null ? fC(left * l.price) : '—'}</td>
+              <td class="num">${l.price != null ? fC(left * l.price) : '—'}${sub(`${fN(left, 1)} ${esc(l.unit)}`)}</td>
               <td style="white-space:nowrap">${_salePeriodLabel(l.ct)}</td>
             </tr>`;
           }).join('')}
           <tr class="mgmt-table-total">
-            <td colspan="4">Total</td>
+            <td colspan="3">Total</td>
             <td class="num" style="color:var(--mgmt-amber)">${fC(tot.budget)}</td>
             <td class="num">${fC(tot.btd)}</td>
+            <td class="num"><span style="color:var(--mgmt-green)">${fC(tot.sales)}</span>${tot.units && tot.sold ? sub(`${fN(tot.sold, 1)} ${esc(tot.units)} sold`) : ''}</td>
+            <td class="num">${tot.varOk ? _varSpan(Math.round(tot.vari)) : '—'}</td>
             <td class="num"></td>
-            <td class="num" style="color:var(--mgmt-green)">${fC(tot.sales)}</td>
-            <td class="num"></td>
-            <td class="num"></td>
-            <td class="num">${fC(tot.left)}</td>
+            <td class="num">${fC(tot.left)}${tot.units ? sub(`${fN(tot.leftU, 1)} ${esc(tot.units)}`) : ''}</td>
             <td></td>
           </tr>
         </tbody>
@@ -3142,6 +3142,7 @@ function _css() {
     .mgmt-live-main { min-width: 0; }
     .mgmt-live-grid--narrow { grid-template-columns: minmax(0, 1fr) minmax(280px, 26%); }
     .mgmt-co-table td.num, .mgmt-oi-table td.num { white-space: nowrap; }
+    .mgmt-co-sub { font-size: 10.5px; color: var(--hint); font-weight: 400; margin-top: 1px; }
     @media (max-width: 1100px) { .mgmt-live-grid, .mgmt-live-grid--narrow { grid-template-columns: 1fr; } .mgmt-live-comments { border-left: 0; border-top: 1px solid var(--border); } }
     .mgmt-live-comments { border-left: 1px solid var(--border); background: var(--page-bg, #f7f9fb); display: flex; flex-direction: column; max-height: 460px; min-width: 0; }
     .mgmt-lc-head { padding: 8px 12px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--hint); border-bottom: 1px solid var(--border); }
