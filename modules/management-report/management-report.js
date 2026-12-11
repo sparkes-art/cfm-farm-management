@@ -1281,6 +1281,8 @@ function _renderSummary(toMonth) {
 // ── Cattle costs: lines mapped to Xero accounts, budget vs Xero P&L, gross margin ─────────
 function _costLines(row) { return (_live?.costs || []).filter(c => c.income_id === row.id); }
 function _costShareTo(c, toMonth) {
+  const sh = _schedShare(c, toMonth);            // month-by-month budget (from the budget sheet)
+  if (sh != null) return sh;
   const ms = _salePeriod(c);
   const toIdx = _SEASON_MONTHS.indexOf(toMonth);
   if (!ms.length) return (toIdx + 1) / 12;                       // no period: even across the season
@@ -1317,7 +1319,8 @@ async function _renderCattleCosts(row, card, toMonth, S) {
   const rowsHtml = (actOf) => lines.map(c => {
     const a = actOf(c);
     return `<tr>
-      <td style="font-weight:600">${esc(c.name)}</td>
+      <td style="font-weight:600">${esc(c.name)}${(() => { let sc = c.payment_schedule; if (typeof sc === 'string') { try { sc = JSON.parse(sc); } catch { sc = null; } }
+        const ms = sc?.length ? sc.map(x => x.month) : _salePeriod(c); return ms.length ? `<div class="mgmt-co-sub">${ms.length > 3 ? `${_MONTHS[ms[0] - 1]}–${_MONTHS[ms[ms.length - 1] - 1]}` : ms.map(m => _MONTHS[m - 1]).join(', ')}</div>` : ''; })()}</td>
       <td style="font-size:11px;color:var(--hint)">${c.xero_account_id ? esc(c.xero_account_name || 'Mapped') : '<span style="color:var(--mgmt-amber)">Not mapped</span>'}</td>
       <td class="num">${c.budget_amount != null ? fC(bud(c)) : '—'}</td>
       <td class="num">${c.budget_amount != null ? fC(btd(c)) : '—'}</td>
@@ -1414,7 +1417,9 @@ async function _openCostModal(row, c) {
         <div class="form-group"><label class="form-label">Spend from</label><select class="form-input" id="mc-from">${monthOpts('from')}</select></div>
         <div class="form-group"><label class="form-label">Spend to</label><select class="form-input" id="mc-to">${monthOpts('to')}</select></div>
       </div>
-      <p class="form-helper" id="mc-note"></p>`,
+      <p class="form-helper" id="mc-note"></p>
+      ${(() => { let sc = c?.payment_schedule; if (typeof sc === 'string') { try { sc = JSON.parse(sc); } catch { sc = null; } }
+        return sc?.length ? `<label style="display:flex;gap:8px;align-items:center;font-size:12px"><input type="checkbox" id="mc-keep" checked> Keep the month-by-month budget: ${sc.map(x => `${_MONTHS[x.month - 1]} ${Math.round(x.pct)}%`).join(', ')}</label>` : ''; })()}`,
     confirmLabel: 'Save',
     onMounted: async (ov) => {
       const q = id => ov.querySelector(id);
@@ -1454,6 +1459,7 @@ async function _openCostModal(row, c) {
       const amt = parseFloat(q('#mc-amt').value);
       const payload = { name, xero_account_id: acc, xero_account_name: acc ? (q('#mc-acc').selectedOptions[0]?.dataset.name || c?.xero_account_name || null) : null,
         budget_amount: isNaN(amt) ? null : amt, expected_month: a, expected_month_to: a && b && b !== a ? b : null, updated_at: new Date().toISOString() };
+      if (q('#mc-keep') && !q('#mc-keep').checked) payload.payment_schedule = null;   // switch back to an even / from–to spread
       if (c) await dbUpdate('mgmt_costs', c.id, payload);
       else await dbInsert('mgmt_costs', { ...payload, farm_id: L.farm.id, season: L.season, income_id: row.id, sort_order: _costLines(row).length, created_by: getSession()?.user?.id || null });
       toast('Saved', 'success');
