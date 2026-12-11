@@ -5,7 +5,7 @@
 
 import { dbSelect, dbInsert, dbUpdate, dbDelete, subscribeTable } from '../../js/supabase-client.js';
 import { getActiveFarm, getActiveSeason, getSession, canWrite } from '../../js/app-state.js';
-import { formatCurrency, formatNumber, qs, toast } from '../../js/ui.js';
+import { formatCurrency, formatNumber, qs, toast, openModal } from '../../js/ui.js';
 import {
   loadCommodities, getActiveCommodities, getCropTypes, getCommodities,
   getCommodityByName, addCommodity, addCropType,
@@ -214,6 +214,9 @@ async function _render(container) {
             comments: liveComments, profiles: Object.fromEntries(liveProfiles.map(p => [p.id, p.full_name])) };
   _renderLivestock(_ytdMonthNow(wrap));
   _renderAllComments(_ytdMonthNow(wrap));
+  _otherCtx = { wrap, rows: otherRows, farm, season };
+  wrap.querySelectorAll('[data-oi-map]').forEach(b => b.addEventListener('click', () => { const r = otherRows.find(x => x.id === b.dataset.oiMap); if (r) _openOtherMap(r); }));
+  _renderOther(_ytdMonthNow(wrap));
   wrap.querySelector('[data-carried-add]')?.addEventListener('click', () => _openCarriedLineModal(null));
 
   wrap.querySelector('#mgmt-load-budget')?.addEventListener('click', () => _openBudgetLoad(farm, season, incomeRows, cropTypeRows));
@@ -440,7 +443,7 @@ async function _render(container) {
     });
   }
 
-  if (ytdSel) ytdSel.addEventListener('change', () => { _refreshYtd(); _renderCarried(_getYtdMonth()); _renderLivestock(_getYtdMonth()); _renderAllComments(_getYtdMonth()); });
+  if (ytdSel) ytdSel.addEventListener('change', () => { _refreshYtd(); _renderCarried(_getYtdMonth()); _renderLivestock(_getYtdMonth()); _renderAllComments(_getYtdMonth()); _renderOther(_getYtdMonth()); });
   // Run once on mount to set initial chip states
   setTimeout(_refreshYtd, 0);
 }
@@ -1033,13 +1036,22 @@ function _farmingCardInner(row, invoices, harvestRows, season) {
 // ── Other income table ────────────────────────────────────────────────────────
 function _otherTable(rows, write) {
   const total = rows.reduce((s, r) => s + (r.budget_amount || 0), 0);
+  const sched = r => {
+    let sc = r.payment_schedule; if (typeof sc === 'string') { try { sc = JSON.parse(sc); } catch { sc = null; } }
+    if (sc?.length) { const ms = sc.map(x => x.month); return ms.length > 2 ? `${monthName(ms[0]).slice(0, 3)}–${monthName(ms[ms.length - 1]).slice(0, 3)}` : ms.map(m => monthName(m).slice(0, 3)).join(', '); }
+    return r.expected_month ? monthName(r.expected_month) : 'Spread';
+  };
   return `
     <div class="mgmt-card">
-      <table class="mgmt-table">
+      <table class="mgmt-table mgmt-oi-table">
         <thead><tr>
           <th>Item</th>
-          <th class="num">Budget ($)</th>
-          <th>Expected</th>
+          <th class="num">Budget (year)</th>
+          <th>Timing</th>
+          <th class="num">YTD budget</th>
+          <th class="num">YTD actual (Xero)</th>
+          <th class="num">Variance</th>
+          <th>Xero account</th>
           <th>Notes</th>
           ${write ? '<th></th>' : ''}
         </tr></thead>
@@ -1047,7 +1059,11 @@ function _otherTable(rows, write) {
           ${rows.map(r => `<tr>
             <td style="font-weight:600">${esc(r.name)}</td>
             <td class="num">${fC(r.budget_amount)}</td>
-            <td>${r.expected_month ? monthName(r.expected_month) : '—'}</td>
+            <td style="color:var(--hint);font-size:11px">${esc(sched(r))}</td>
+            <td class="num" data-oi-ytdb="${r.id}">—</td>
+            <td class="num" data-oi-act="${r.id}">${r.xero_account_id ? '<span class="mgmt-oi-wait">…</span>' : '—'}</td>
+            <td class="num" data-oi-var="${r.id}">—</td>
+            <td style="font-size:11px">${r.xero_account_id ? esc(r.xero_account_name || 'Mapped') : '<span style="color:var(--hint)">Not mapped</span>'}${write ? ` <button class="mgmt-row-btn" data-oi-map="${r.id}">${r.xero_account_id ? 'Change' : 'Map'}</button>` : ''}</td>
             <td style="color:var(--hint);font-size:11px">${esc(r.notes || '')}</td>
             ${write ? `<td class="actions">
               <button class="mgmt-row-btn" data-edit-income="${r.id}">Edit</button>
@@ -1057,11 +1073,133 @@ function _otherTable(rows, write) {
           <tr class="mgmt-table-total">
             <td>Total other income</td>
             <td class="num">${fC(total)}</td>
+            <td></td>
+            <td class="num" data-oi-ytdb="total">—</td>
+            <td class="num" data-oi-act="total">—</td>
+            <td class="num" data-oi-var="total">—</td>
             <td colspan="${write ? 3 : 2}"></td>
           </tr>
         </tbody>
       </table>
+      <div class="mgmt-live-note" data-oi-note>YTD actual is each line's mapped Xero income account on the Profit &amp; Loss (accrual, ex-GST) from the start of the farm's financial year to the end of the selected month. Click an actual to see the Xero transactions behind it.</div>
     </div>`;
+}
+
+// ── Other income: YTD budget + Xero actuals ──────────────────────────────────
+// Financial-year window for the selected month, from the farm's year start (Blackbull: October)
+function _fyWindow(farm, season, toMonth) {
+  const ysm = parseInt(farm?.settings?.yearStartMonth || 7);
+  const y = parseInt(String(season).slice(0, 4));
+  const endYear = toMonth >= ysm ? y : y + 1;
+  const last = new Date(Date.UTC(endYear, toMonth, 0)).getUTCDate();
+  const order = Array.from({ length: 12 }, (_, i) => ((ysm - 1 + i) % 12) + 1);
+  return { from: `${y}-${String(ysm).padStart(2, '0')}-01`, to: `${endYear}-${String(toMonth).padStart(2, '0')}-${String(last).padStart(2, '0')}`, order };
+}
+function _otherYtdBudget(r, order, toMonth) {
+  const budget = _num(r.budget_amount); if (!budget) return 0;
+  const toIdx = order.indexOf(toMonth);
+  let sc = r.payment_schedule; if (typeof sc === 'string') { try { sc = JSON.parse(sc); } catch { sc = null; } }
+  if (sc?.length) return budget * sc.filter(x => order.indexOf(x.month) <= toIdx).reduce((t, x) => t + _num(x.pct), 0) / 100;
+  if (r.expected_month) return order.indexOf(r.expected_month) <= toIdx ? budget : 0;
+  return budget * (toIdx + 1) / 12;
+}
+let _otherCtx = null;
+const _xeroIncomeCache = {};
+async function _renderOther(toMonth) {
+  const c = _otherCtx; if (!c || !c.wrap) return;
+  const { from, to, order } = _fyWindow(c.farm, c.season, toMonth);
+  const cell = (k, id) => c.wrap.querySelector(`[data-oi-${k}="${id}"]`);
+  let tb = 0;
+  c.rows.forEach(r => { const v = _otherYtdBudget(r, order, toMonth); tb += v; const el = cell('ytdb', r.id); if (el) el.textContent = fC(v); });
+  const tEl = cell('ytdb', 'total'); if (tEl) tEl.textContent = fC(tb);
+  const mapped = c.rows.filter(r => r.xero_account_id);
+  if (!mapped.length) return;
+  const key = `${c.farm.id}|${from}|${to}`;
+  let res = _xeroIncomeCache[key];
+  if (!res) {
+    mapped.forEach(r => { const el = cell('act', r.id); if (el) el.innerHTML = '<span class="mgmt-oi-wait">…</span>'; });
+    try {
+      const resp = await fetch(`/api/xero-income?farm_id=${encodeURIComponent(c.farm.id)}&from=${from}&to=${to}`);
+      res = await resp.json();
+    } catch (e) { res = { ok: false, error: e.message }; }
+    if (res.ok) _xeroIncomeCache[key] = res;
+  }
+  if (_otherCtx !== c || _ytdMonthNow(c.wrap) !== toMonth) return;   // superseded
+  if (!res.ok) {
+    mapped.forEach(r => { const el = cell('act', r.id); if (el) el.innerHTML = '<span style="color:var(--red);font-size:11px">Xero unavailable</span>'; });
+    const n = c.wrap.querySelector('[data-oi-note]'); if (n) n.innerHTML = `Couldn't read Xero: ${esc(res.error || 'unknown error')}. Check the Xero connection in Farm Settings.`;
+    return;
+  }
+  let ta = 0, tbm = 0;
+  mapped.forEach(r => {
+    const amt = res.accounts.filter(a => a.accountID === r.xero_account_id).reduce((t, a) => t + _num(a.amount), 0);
+    const yb = _otherYtdBudget(r, order, toMonth);
+    ta += amt; tbm += yb;
+    const el = cell('act', r.id);
+    if (el) {
+      el.innerHTML = `<button class="mgmt-oi-act" data-oi-drill="${r.id}" title="Show Xero transactions">${fC(amt)}</button>`;
+      el.querySelector('button').addEventListener('click', () => _openOtherDrill(r, from, to));
+    }
+    const v = cell('var', r.id); if (v) v.innerHTML = _varSpan(Math.round(amt - yb));
+  });
+  const ta1 = cell('act', 'total'); if (ta1) ta1.textContent = fC(ta);
+  const tv = cell('var', 'total'); if (tv) tv.innerHTML = mapped.length === c.rows.length ? _varSpan(Math.round(ta - tbm)) : `${_varSpan(Math.round(ta - tbm))}<div class="mgmt-fc-note">mapped lines only</div>`;
+}
+async function _openOtherDrill(r, from, to) {
+  const c = _otherCtx;
+  const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
+  openModal({
+    title: `${esc(r.name)} — Xero transactions`, wide: true, showCancel: true,
+    bodyHTML: `<div style="font-size:12px;color:var(--hint);margin-bottom:8px">${esc(r.xero_account_name || '')} · ${fmtD(from)} to ${fmtD(to)}</div><div id="oi-drill">Loading from Xero…</div>`,
+    onMounted: async (ov) => {
+      const box = ov.querySelector('#oi-drill');
+      try {
+        const resp = await fetch(`/.netlify/functions/xero-account-txns?farm_id=${encodeURIComponent(c.farm.id)}&account_id=${encodeURIComponent(r.xero_account_id)}&from=${from}&to=${to}&side=income`);
+        const d = await resp.json();
+        if (!d.ok) { box.textContent = `Couldn't read Xero: ${d.error || 'unknown error'}`; return; }
+        const t = d.transactions || [];
+        if (!t.length) { box.innerHTML = '<div style="color:var(--hint)">No invoices or money received on this account in the period. Manual journals show in the P&amp;L total but not in this list.</div>'; return; }
+        const sum = t.reduce((a, x) => a + _num(x.amount), 0);
+        box.innerHTML = `<table class="mgmt-table"><thead><tr><th>Date</th><th>Type</th><th>Contact</th><th>Reference</th><th>Description</th><th class="num">Amount (ex GST)</th></tr></thead><tbody>
+          ${t.map(x => `<tr><td>${fmtD(x.date)}</td><td>${x.type === 'ACCREC' ? 'Invoice' : 'Received'}</td><td>${esc(x.contact)}</td><td>${esc(x.reference)}</td><td style="font-size:11px;color:var(--hint)">${esc(x.description)}</td><td class="num">${fC(x.amount)}</td></tr>`).join('')}
+          <tr class="mgmt-table-total"><td colspan="5">Total</td><td class="num">${fC(sum)}</td></tr></tbody></table>
+          <div style="font-size:11px;color:var(--hint);margin-top:6px">Invoices and money received only; manual journals are in the P&amp;L figure but not listed here.</div>`;
+      } catch (e) { box.textContent = `Couldn't read Xero: ${e.message}`; }
+    },
+  });
+}
+async function _openOtherMap(r) {
+  const c = _otherCtx;
+  openModal({
+    title: `Xero account for ${esc(r.name)}`,
+    bodyHTML: `<div id="oi-map">Loading Xero accounts…</div>`,
+    confirmLabel: 'Save',
+    onMounted: async (ov) => {
+      const box = ov.querySelector('#oi-map');
+      try {
+        const resp = await fetch(`/.netlify/functions/xero-accounts?farm_id=${encodeURIComponent(c.farm.id)}`);
+        const d = await resp.json();
+        if (!d.ok) { box.textContent = `Couldn't load Xero accounts: ${d.error || 'unknown error'}. Check the Xero connection in Farm Settings.`; return; }
+        const inc = (d.accounts || []).filter(a => a.Status !== 'ARCHIVED' && /REVENUE|SALES|OTHERINCOME/i.test(a.Type || ''));
+        const rest = (d.accounts || []).filter(a => a.Status !== 'ARCHIVED' && !inc.includes(a));
+        const opt = a => `<option value="${esc(a.AccountID)}" data-name="${esc(a.Name)}" ${a.AccountID === r.xero_account_id ? 'selected' : ''}>${esc(a.Code ? a.Code + ' · ' : '')}${esc(a.Name)}</option>`;
+        box.innerHTML = `<div class="form-group"><label class="form-label">Xero account</label>
+          <select class="form-input" id="oi-acc"><option value="">— Not mapped —</option>
+            <optgroup label="Income accounts">${inc.map(opt).join('')}</optgroup>
+            <optgroup label="Other accounts">${rest.map(opt).join('')}</optgroup></select>
+          <p class="form-helper">This account's Profit &amp; Loss amount becomes the YTD actual for ${esc(r.name)}.</p></div>`;
+      } catch (e) { box.textContent = `Couldn't load Xero accounts: ${e.message}`; }
+    },
+    onConfirm: async (ov) => {
+      const sel = ov.querySelector('#oi-acc');
+      if (!sel) throw new Error('Accounts not loaded');
+      const id = sel.value || null;
+      const name = id ? sel.selectedOptions[0]?.dataset.name || null : null;
+      try { await dbUpdate('mgmt_income', r.id, { xero_account_id: id, xero_account_name: name }); }
+      catch (e) { throw new Error(/xero_account/.test(e.message) ? 'Run migration 042 in Supabase first' : 'Save failed'); }
+      toast('Saved', 'success');
+    },
+  });
 }
 
 // ── Carryover income card ─────────────────────────────────────────────────────
@@ -2977,6 +3115,9 @@ function _css() {
       .mgmt-live-comments { border-left: none; border-top: 1px solid var(--border); max-height: none; }
     }
     .mgmt-add-btn--ghost { background: transparent !important; color: var(--mgmt-blue, #1a5fb4) !important; border: 1px solid var(--border) !important; }
+    .mgmt-oi-act { background:none; border:0; padding:0; font:inherit; color:var(--blue,#1d4ed8); cursor:pointer; text-decoration:underline dotted; }
+    .mgmt-oi-wait { color:var(--hint); }
+    .mgmt-oi-table th { white-space:nowrap; }
     .mgmt-fc-note { font-size: 10px; color: var(--hint); font-weight: 400; white-space: normal; max-width: 210px; margin-left: auto; line-height: 1.3; }
     .mgmt-live-main { overflow-x: auto; }
     .mgmt-inline-actions { margin-left: 8px; display: inline-flex; gap: 4px; vertical-align: middle; }

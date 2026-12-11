@@ -133,6 +133,7 @@ exports.handler = async (event) => {
 
   const params      = event.queryStringParameters || {};
   const farmId      = params.farm_id;
+  const income      = params.side === 'income';   // sales invoices + money received instead of bills + spend
   let   accountId   = params.account_id   || '';
   const fromDate    = params.from;
   const toDate      = params.to;
@@ -218,7 +219,7 @@ exports.handler = async (event) => {
 
         // Skip bank transfers (no contact) — these are internal movements, not real expenses
         // SPEND with no contact = bank-to-bank transfer that happens to touch this account
-        if (docType === 'SPEND' && !contact) return;
+        if ((docType === 'SPEND' || docType === 'RECEIVE') && !contact) return;
 
         // Determine if line amounts are tax-inclusive at the document level.
         // Xero P&L always reports ex-GST; we must match that so drilldown totals
@@ -247,36 +248,57 @@ exports.handler = async (event) => {
         }
       };
 
-      // 1. Bills (ACCPAY) — supplier bills / purchase invoices
-      const invUrlPay = new URL('https://api.xero.com/api.xro/2.0/Invoices');
-      invUrlPay.searchParams.set('Type',     'ACCPAY');
-      invUrlPay.searchParams.set('Statuses', 'AUTHORISED,PAID');
-      invUrlPay.searchParams.set('DateFrom', fromDate);
-      invUrlPay.searchParams.set('DateTo',   toDate);
-      invUrlPay.searchParams.set('unitdp',   '4');
+      if (income) {
+        // Income: sales invoices (ACCREC) + receive-money bank transactions; amounts positive = income
+        const [fy, fm, fd] = fromDate.split('-').map(Number);
+        const [ty, tm, td] = toDate.split('-').map(Number);
+        const where = `Date >= DateTime(${fy},${fm},${fd}) && Date <= DateTime(${ty},${tm},${td})`;
+        const invUrl = new URL('https://api.xero.com/api.xro/2.0/Invoices');
+        invUrl.searchParams.set('Type', 'ACCREC');
+        invUrl.searchParams.set('Statuses', 'AUTHORISED,PAID');
+        invUrl.searchParams.set('DateFrom', fromDate);
+        invUrl.searchParams.set('DateTo', toDate);
+        invUrl.searchParams.set('unitdp', '4');
+        const invData = await xeroGet(invUrl.toString(), accessToken, tenantId, 3, forceRefresh);
+        for (const inv of (invData?.Invoices || [])) extractLines(inv, 'ACCREC', 'Date', 'Contact');
+        const btUrl = new URL('https://api.xero.com/api.xro/2.0/BankTransactions');
+        btUrl.searchParams.set('Type', 'RECEIVE');
+        btUrl.searchParams.set('where', where);
+        btUrl.searchParams.set('page', '1');
+        const btData = await xeroGet(btUrl.toString(), accessToken, tenantId, 3, forceRefresh);
+        for (const bt of (btData?.BankTransactions || [])) extractLines(bt, 'RECEIVE', 'Date', 'Contact');
+      } else {
+        // 1. Bills (ACCPAY) — supplier bills / purchase invoices
+        const invUrlPay = new URL('https://api.xero.com/api.xro/2.0/Invoices');
+        invUrlPay.searchParams.set('Type',     'ACCPAY');
+        invUrlPay.searchParams.set('Statuses', 'AUTHORISED,PAID');
+        invUrlPay.searchParams.set('DateFrom', fromDate);
+        invUrlPay.searchParams.set('DateTo',   toDate);
+        invUrlPay.searchParams.set('unitdp',   '4');
 
-      const invPayData = await xeroGet(invUrlPay.toString(), accessToken, tenantId, 3, forceRefresh);
-      for (const inv of (invPayData?.Invoices || [])) extractLines(inv, 'ACCPAY', 'Date', 'Contact');
-      console.log(`[xero-account-txns] ACCPAY invoices: ${invPayData?.Invoices?.length || 0}, matched lines so far: ${transactions.length}`);
+        const invPayData = await xeroGet(invUrlPay.toString(), accessToken, tenantId, 3, forceRefresh);
+        for (const inv of (invPayData?.Invoices || [])) extractLines(inv, 'ACCPAY', 'Date', 'Contact');
+        console.log(`[xero-account-txns] ACCPAY invoices: ${invPayData?.Invoices?.length || 0}, matched lines so far: ${transactions.length}`);
 
-      // 3. Spend Money bank transactions
-      // KEY FINDINGS from Xero API:
-      //   - dateFrom/dateTo params are IGNORED — Xero returns all transactions regardless
-      //   - Line items are NOT included in list response (LineItems is present but empty/undefined)
-      //   - Must use 'where' clause for date filtering AND fetch with page=1 to get line items
-      //   - where clause: Date >= DateTime(2026,10,1) && Date <= DateTime(2026,10,22)
-      const [fyFrom, fmFrom, fdFrom] = fromDate.split('-').map(Number);
-      const [fyTo,   fmTo,   fdTo  ] = toDate.split('-').map(Number);
-      const whereDate = `Date >= DateTime(${fyFrom},${fmFrom},${fdFrom}) && Date <= DateTime(${fyTo},${fmTo},${fdTo})`;
+        // 3. Spend Money bank transactions
+        // KEY FINDINGS from Xero API:
+        //   - dateFrom/dateTo params are IGNORED — Xero returns all transactions regardless
+        //   - Line items are NOT included in list response (LineItems is present but empty/undefined)
+        //   - Must use 'where' clause for date filtering AND fetch with page=1 to get line items
+        //   - where clause: Date >= DateTime(2026,10,1) && Date <= DateTime(2026,10,22)
+        const [fyFrom, fmFrom, fdFrom] = fromDate.split('-').map(Number);
+        const [fyTo,   fmTo,   fdTo  ] = toDate.split('-').map(Number);
+        const whereDate = `Date >= DateTime(${fyFrom},${fmFrom},${fdFrom}) && Date <= DateTime(${fyTo},${fmTo},${fdTo})`;
 
-      const btUrlSpend = new URL('https://api.xero.com/api.xro/2.0/BankTransactions');
-      btUrlSpend.searchParams.set('Type',  'SPEND');
-      btUrlSpend.searchParams.set('where', whereDate);
-      btUrlSpend.searchParams.set('page',  '1'); // page param forces line items to be included
+        const btUrlSpend = new URL('https://api.xero.com/api.xro/2.0/BankTransactions');
+        btUrlSpend.searchParams.set('Type',  'SPEND');
+        btUrlSpend.searchParams.set('where', whereDate);
+        btUrlSpend.searchParams.set('page',  '1'); // page param forces line items to be included
 
-      const btSpendData = await xeroGet(btUrlSpend.toString(), accessToken, tenantId, 3, forceRefresh);
-      for (const bt of (btSpendData?.BankTransactions || [])) extractLines(bt, 'SPEND', 'Date', 'Contact');
-      console.log(`[xero-account-txns] SPEND banktxns: ${btSpendData?.BankTransactions?.length || 0}, matched lines so far: ${transactions.length}`);
+        const btSpendData = await xeroGet(btUrlSpend.toString(), accessToken, tenantId, 3, forceRefresh);
+        for (const bt of (btSpendData?.BankTransactions || [])) extractLines(bt, 'SPEND', 'Date', 'Contact');
+        console.log(`[xero-account-txns] SPEND banktxns: ${btSpendData?.BankTransactions?.length || 0}, matched lines so far: ${transactions.length}`);
+      }
 
       console.log(`[xero-account-txns] total matched lines: ${transactions.length}`);
 
