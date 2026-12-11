@@ -87,6 +87,7 @@ export async function mountManagementReport(container) {
     _subs.push(subscribeTable('stock_movements',  farm.id, rerender));
     _subs.push(subscribeTable('management_comments', farm.id, () => { if (live()) _reloadLiveComments(); }));
     _subs.push(subscribeTable('crop_plan_entries', farm.id, rerender));
+    try { _subs.push(subscribeTable('mgmt_costs', farm.id, rerender)); } catch (e) { /* table added by migration 044 */ }
   }
 }
 
@@ -126,7 +127,7 @@ async function _render(container) {
   const carryoverRows = incomeWithTypes.filter(r => r.section === 'carryover');
 
   // Livestock ledger (herd numbers + sales by mob) — only when a livestock line exists
-  let liveItems = [], liveMoves = [];
+  let liveItems = [], liveMoves = [], costRows = [], costsReady = true;
   const [liveComments, liveProfiles] = (farmingRows.length || otherRows.length || carryoverRows.length) ? await Promise.all([
     dbSelect('management_comments', `farm_id=eq.${farm.id}&season=eq.${season}&row_key=like.income:*&select=*&order=created_at.desc`).catch(() => []),
     dbSelect('user_profiles', 'select=id,full_name&limit=500').catch(() => []),
@@ -138,6 +139,8 @@ async function _render(container) {
         `farm_id=eq.${farm.id}&item_id=in.(${liveItems.map(i => i.id).join(',')})&select=id,item_id,movement_type,signed_qty,qty,occurred_on,reason_code,source_ref,attributes`
       ).catch(() => []);
     }
+    costRows = await dbSelect('mgmt_costs', `farm_id=eq.${farm.id}&season=eq.${encodeURIComponent(season)}&select=*&order=sort_order,name`)
+      .catch(() => { costsReady = false; return []; });   // table not created yet → migration 044
   }
 
   // ── Crop plan forecast (plan where not planted, actual where planted, less area taken out) ──
@@ -264,7 +267,8 @@ async function _render(container) {
   _carried = { el: wrap.querySelector('#mgmt-carried'), rows: carryoverRows, invoices, season, farm, write };
   _renderCarried(_ytdMonthNow(wrap));
   _live = { wrap, rows: farmingRows.filter(_isLivestockRow), invoices, items: liveItems, moves: liveMoves, season, farm, write,
-            comments: liveComments, profiles: Object.fromEntries(liveProfiles.map(p => [p.id, p.full_name])) };
+            comments: liveComments, profiles: Object.fromEntries(liveProfiles.map(p => [p.id, p.full_name])),
+            costs: costRows, costsReady };
   _renderLivestock(_ytdMonthNow(wrap));
   _renderAllComments(_ytdMonthNow(wrap));
   _otherCtx = { wrap, rows: otherRows, farm, season };
@@ -1274,6 +1278,212 @@ function _renderSummary(toMonth) {
   }));
 }
 
+// ── Cattle costs: lines mapped to Xero accounts, budget vs Xero P&L, gross margin ─────────
+function _costLines(row) { return (_live?.costs || []).filter(c => c.income_id === row.id); }
+function _costShareTo(c, toMonth) {
+  const ms = _salePeriod(c);
+  const toIdx = _SEASON_MONTHS.indexOf(toMonth);
+  if (!ms.length) return (toIdx + 1) / 12;                       // no period: even across the season
+  return ms.filter(m => _SEASON_MONTHS.indexOf(m) <= toIdx).length / ms.length;
+}
+async function _xeroPL(farmId, from, to) {
+  const key = `${farmId}|${from}|${to}`;
+  if (_xeroIncomeCache[key]) return _xeroIncomeCache[key];
+  let res;
+  try { res = await (await apiFetch(`/api/xero-income?farm_id=${encodeURIComponent(farmId)}&from=${from}&to=${to}`)).json(); }
+  catch (e) { res = { ok: false, error: e.message }; }
+  if (res.ok) _xeroIncomeCache[key] = res;
+  return res;
+}
+async function _renderCattleCosts(row, card, toMonth, S) {
+  const L = _live;
+  const box = card.querySelector('[data-live-panel="costs"]'); if (!box) return;
+  const gmBody = card.querySelector(`[data-gm="${row.id}"]`);
+  const mon = _MONTHS[toMonth - 1];
+  if (!L.costsReady) { box.innerHTML = `<div class="mgmt-empty"><div class="mgmt-empty-msg">Run migration 044 in Supabase to turn on cattle costs.</div></div>`; return; }
+  const lines = _costLines(row);
+  const write = L.write;
+  const head = `<thead><tr><th>Cost line</th><th>Xero account</th><th class="num">Budget (year)</th><th class="num">Budget to ${mon}</th><th class="num">Actual to ${mon}</th><th class="num">Variance</th>${write ? '<th></th>' : ''}</tr></thead>`;
+  const tools = write ? `<div class="mgmt-cost-tools">
+      <button class="mgmt-add-btn mgmt-add-btn--sm" data-cost-add="${row.id}">+ Add cost line</button>
+      ${lines.length ? '' : `<button class="mgmt-add-btn mgmt-add-btn--sm mgmt-add-btn--ghost" data-cost-setup="${row.id}">Set up from Xero</button>`}
+    </div>` : '';
+  if (!lines.length) {
+    box.innerHTML = `<div class="mgmt-empty"><div class="mgmt-empty-msg">No cattle cost lines yet. “Set up from Xero” adds one line per livestock expense account (animal health, mustering, cartage, commission, selling costs, fodder and agistment, livestock labour and insurance, cattle purchases); then add budgets.</div></div>${tools}`;
+    _wireCostButtons(box, row);
+    return;
+  }
+  const bud = c => _num(c.budget_amount), btd = c => bud(c) * _costShareTo(c, toMonth);
+  const rowsHtml = (actOf) => lines.map(c => {
+    const a = actOf(c);
+    return `<tr>
+      <td style="font-weight:600">${esc(c.name)}</td>
+      <td style="font-size:11px;color:var(--hint)">${c.xero_account_id ? esc(c.xero_account_name || 'Mapped') : '<span style="color:var(--mgmt-amber)">Not mapped</span>'}</td>
+      <td class="num">${c.budget_amount != null ? fC(bud(c)) : '—'}</td>
+      <td class="num">${c.budget_amount != null ? fC(btd(c)) : '—'}</td>
+      <td class="num" data-cost-act="${c.id}">${a}</td>
+      <td class="num" data-cost-var="${c.id}">—</td>
+      ${write ? `<td class="actions" style="white-space:nowrap"><button class="mgmt-row-btn" data-cost-edit="${c.id}">Edit</button><button class="mgmt-row-btn mgmt-row-btn--red" data-cost-del="${c.id}" title="Delete line">&times;</button></td>` : ''}
+    </tr>`;
+  }).join('');
+  const totB = lines.reduce((t, c) => t + bud(c), 0), totT = lines.reduce((t, c) => t + btd(c), 0);
+  box.innerHTML = `<table class="mgmt-table mgmt-cost-table">${head}<tbody>
+      ${rowsHtml(c => c.xero_account_id ? '<span class="mgmt-dim">…</span>' : '—')}
+      <tr class="mgmt-table-total"><td colspan="2">Direct costs</td><td class="num">${fC(totB)}</td><td class="num">${fC(totT)}</td><td class="num" data-cost-act="total">…</td><td class="num" data-cost-var="total">—</td>${write ? '<td></td>' : ''}</tr>
+    </tbody></table>
+    <div class="mgmt-live-note" data-cost-note>Actuals are each line's Xero account on the Profit &amp; Loss (accrual, ex-GST) ${S.start.split('-').reverse().join('/')} – ${S.end.split('-').reverse().join('/')}, the same window as cattle sales. Selling costs taken off kill sheets and sale invoices are included. Variance is budget less actual (green = under budget). Click an actual to see the Xero transactions.</div>
+    ${tools}`;
+  _wireCostButtons(box, row);
+
+  const mapped = lines.filter(c => c.xero_account_id);
+  const res = mapped.length ? await _xeroPL(L.farm.id, S.start, S.end) : { ok: true, accounts: [] };
+  if (!card.isConnected || _ytdMonthNow(L.wrap) !== toMonth) return;   // superseded by a redraw
+  const cell = (k, id) => box.querySelector(`[data-cost-${k}="${id}"]`);
+  if (!res.ok) {
+    mapped.forEach(c => { const el = cell('act', c.id); if (el) el.innerHTML = '<span style="color:var(--mgmt-red);font-size:11px">Xero unavailable</span>'; });
+    const n = box.querySelector('[data-cost-note]'); if (n) n.innerHTML = `Couldn't read Xero: ${esc(res.error || 'unknown error')}. Check the Xero connection in Farm Settings.`;
+    const t = cell('act', 'total'); if (t) t.textContent = '—';
+    if (gmBody) gmBody.innerHTML = '';
+    return;
+  }
+  let totA = 0, totTm = 0;
+  lines.forEach(c => {
+    if (!c.xero_account_id) return;
+    const a = res.accounts.filter(x => x.accountID === c.xero_account_id).reduce((t, x) => t + _num(x.amount), 0);
+    totA += a; totTm += btd(c);
+    const el = cell('act', c.id);
+    if (el) { el.innerHTML = `<button class="mgmt-oi-act" title="Show Xero transactions">${fC(a)}</button>`;
+      el.querySelector('button').addEventListener('click', () => _openXeroDrill({ name: c.name, accountId: c.xero_account_id, accountName: c.xero_account_name, farmId: L.farm.id, from: S.start, to: S.end, plAmt: a, side: 'expense' })); }
+    const v = cell('var', c.id); if (v && c.budget_amount != null) v.innerHTML = _varSpan(Math.round(btd(c) - a));
+  });
+  const ta = cell('act', 'total'); if (ta) ta.textContent = fC(totA);
+  const tv = cell('var', 'total'); if (tv) tv.innerHTML = _varSpan(Math.round(totTm - totA)) + (mapped.length < lines.length ? '<span title="Mapped lines only">*</span>' : '');
+
+  // Gross margin rows on the Economics tab
+  if (gmBody) {
+    const gmY = S.budY.dollars - totB, gmT = S.budT.dollars - totT, gmA = S.act.dollars - totA;
+    const per = (v, n) => n ? fC(v / n) : '—';
+    // Unmapped lines have no Xero actual, so they're left out of the variances (marked *)
+    const star = mapped.length < lines.length ? `<span title="Variance covers the ${mapped.length} of ${lines.length} cost lines mapped to Xero">*</span>` : '';
+    gmBody.innerHTML = `
+      <tr><td class="mgmt-table-label">Less direct costs</td><td class="num">${fC(totB)}</td><td class="num">${fC(totT)}</td><td class="num" style="font-weight:600">${fC(totA)}</td><td class="num">${_varSpan(Math.round(totTm - totA))}${star}</td></tr>
+      <tr class="mgmt-table-total"><td>Gross margin</td><td class="num">${fC(gmY)}</td><td class="num">${fC(gmT)}</td><td class="num">${fC(gmA)}</td><td class="num">${_varSpan(Math.round((S.act.dollars - S.budT.dollars) + (totTm - totA)))}${star}</td></tr>
+      <tr><td class="mgmt-table-label">Gross margin $/hd sold</td><td class="num">${per(gmY, S.budY.head)}</td><td class="num">${per(gmT, S.budT.head)}</td><td class="num" style="font-weight:600">${per(gmA, S.act.head)}</td><td class="num">—</td></tr>`;
+  }
+}
+function _wireCostButtons(box, row) {
+  box.querySelectorAll('[data-cost-add]').forEach(b => b.addEventListener('click', () => _openCostModal(row, null)));
+  box.querySelectorAll('[data-cost-edit]').forEach(b => b.addEventListener('click', () => {
+    const c = _costLines(row).find(x => x.id === b.dataset.costEdit); if (c) _openCostModal(row, c);
+  }));
+  box.querySelectorAll('[data-cost-del]').forEach(b => b.addEventListener('click', async () => {
+    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Delete?'; setTimeout(() => { b.dataset.armed = ''; b.innerHTML = '&times;'; }, 3000); return; }
+    try { await dbDelete('mgmt_costs', b.dataset.costDel); toast('Cost line deleted', 'success'); } catch (e) { toast('Delete failed', 'error'); }
+  }));
+  box.querySelectorAll('[data-cost-setup]').forEach(b => b.addEventListener('click', async () => {
+    b.disabled = true; b.textContent = 'Reading Xero…';
+    try {
+      const d = await (await apiFetch(`/.netlify/functions/xero-accounts?farm_id=${encodeURIComponent(_live.farm.id)}`)).json();
+      if (!d.ok) throw new Error(d.error || 'Could not read Xero accounts');
+      const picks = (d.accounts || []).filter(a => a.Status !== 'ARCHIVED' && /EXPENSE|DIRECTCOSTS|OVERHEADS/i.test(a.Type || '')
+        && /livestock|cattle|animal health|mustering|fodder|agistment/i.test(a.Name || '')
+        && !/stock|inventory|biological|sales/i.test((a.Name || '').replace(/livestock/ig, '')));
+      if (!picks.length) throw new Error('No livestock expense accounts found in Xero. Add lines yourself.');
+      const nice = n => n.replace(/^Livestock\s+/i, '').replace(/^\w/, ch => ch.toUpperCase());
+      await dbInsert('mgmt_costs', picks.map((a, i) => ({
+        farm_id: _live.farm.id, season: _live.season, income_id: row.id, name: nice(a.Name),
+        xero_account_id: a.AccountID, xero_account_name: `${a.Code ? a.Code + ' · ' : ''}${a.Name}`, sort_order: i,
+        created_by: getSession()?.user?.id || null,
+      })));
+      toast(`Added ${picks.length} cost lines from Xero. Add budgets with Edit.`, 'success');
+    } catch (e) { toast(e.message, 'error'); b.disabled = false; b.textContent = 'Set up from Xero'; }
+  }));
+}
+async function _openCostModal(row, c) {
+  const L = _live;
+  const monthOpts = sel => `<option value="">${sel === 'to' ? 'Same month' : 'Even across the year'}</option>` + _SEASON_MONTHS.map(m => `<option value="${m}">${_MONTHS[m - 1]}</option>`).join('');
+  openModal({
+    title: c ? `Edit ${esc(c.name)}` : 'Add cattle cost line', wide: true,
+    bodyHTML: `
+      <div class="form-group"><label class="form-label">Cost line</label><input class="form-input" id="mc-name" value="${esc(c?.name || '')}" placeholder="Animal health"></div>
+      <div class="form-group"><label class="form-label">Xero account</label><select class="form-input" id="mc-acc"><option value="">Loading Xero accounts…</option></select></div>
+      <div class="form-group"><label class="form-label">From budget upload (optional)</label><select class="form-input" id="mc-bud"><option value="">Loading budget…</option></select>
+        <p class="form-helper">Picks the budget amount from a line of your uploaded budget.</p></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
+        <div class="form-group"><label class="form-label">Budget for the year ($, ex GST)</label><input class="form-input" id="mc-amt" type="number" step="any" min="0" value="${c?.budget_amount ?? ''}"></div>
+        <div class="form-group"><label class="form-label">Spend from</label><select class="form-input" id="mc-from">${monthOpts('from')}</select></div>
+        <div class="form-group"><label class="form-label">Spend to</label><select class="form-input" id="mc-to">${monthOpts('to')}</select></div>
+      </div>
+      <p class="form-helper" id="mc-note"></p>`,
+    confirmLabel: 'Save',
+    onMounted: async (ov) => {
+      const q = id => ov.querySelector(id);
+      if (c?.expected_month) q('#mc-from').value = c.expected_month;
+      if (c?.expected_month_to && c.expected_month_to !== c.expected_month) q('#mc-to').value = c.expected_month_to;
+      const note = () => {
+        const ms = _salePeriod({ expected_month: parseInt(q('#mc-from').value) || null, expected_month_to: parseInt(q('#mc-to').value) || null });
+        const amt = parseFloat(q('#mc-amt').value);
+        q('#mc-note').textContent = !ms.length ? `Budget spread evenly across the 12 months${amt > 0 ? `: ${fC(amt / 12)} a month` : ''}.`
+          : ms.length === 1 ? `All budgeted in ${_MONTHS[ms[0] - 1]}.` : `Budget spread evenly over ${ms.length} months (${_MONTHS[ms[0] - 1]}–${_MONTHS[ms[ms.length - 1] - 1]})${amt > 0 ? `: ${fC(amt / ms.length)} a month` : ''}.`;
+      };
+      ['#mc-from', '#mc-to', '#mc-amt'].forEach(id => q(id).addEventListener('input', note)); note();
+      try {
+        const d = await (await apiFetch(`/.netlify/functions/xero-accounts?farm_id=${encodeURIComponent(L.farm.id)}`)).json();
+        if (!d.ok) throw new Error(d.error);
+        const live = (d.accounts || []).filter(a => a.Status !== 'ARCHIVED');
+        const exp = live.filter(a => /EXPENSE|DIRECTCOSTS|OVERHEADS/i.test(a.Type || ''));
+        const isLs = a => /livestock|cattle|animal health|mustering|fodder|agistment/i.test(a.Name || '');
+        const opt = a => `<option value="${esc(a.AccountID)}" data-name="${esc(`${a.Code ? a.Code + ' · ' : ''}${a.Name}`)}" ${a.AccountID === c?.xero_account_id ? 'selected' : ''}>${esc(a.Code ? a.Code + ' · ' : '')}${esc(a.Name)}</option>`;
+        q('#mc-acc').innerHTML = `<option value="">— Not mapped —</option><optgroup label="Livestock accounts">${exp.filter(isLs).map(opt).join('')}</optgroup><optgroup label="Other expense accounts">${exp.filter(a => !isLs(a)).map(opt).join('')}</optgroup>`;
+        q('#mc-acc').addEventListener('change', () => { if (!q('#mc-name').value.trim()) q('#mc-name').value = (q('#mc-acc').selectedOptions[0]?.dataset.name || '').replace(/^[\d.\-]+ · /, '').replace(/^Livestock\s+/i, ''); });
+      } catch (e) { q('#mc-acc').innerHTML = `<option value="${esc(c?.xero_account_id || '')}">${esc(c?.xero_account_name || 'Xero unavailable')}</option>`; }
+      try {
+        const bl = await dbSelect('budget_costs', `farm_id=eq.${L.farm.id}&financial_year=eq.${encodeURIComponent(L.season)}&select=description,enterprise,category,budget_amount&order=enterprise,description`);
+        const ls = bl.filter(b => /cattle|livestock|beef|herd|breed/i.test(`${b.enterprise || ''} ${b.description || ''}`));
+        const list = ls.length ? ls : bl;
+        q('#mc-bud').innerHTML = list.length ? `<option value="">—</option>` + list.map((b, i) => `<option value="${i}">${esc(b.enterprise ? b.enterprise + ' · ' : '')}${esc(b.description || '')} — ${fC(_num(b.budget_amount))}</option>`).join('')
+          : '<option value="">No budget upload for this season</option>';
+        q('#mc-bud').addEventListener('change', () => { const b = list[parseInt(q('#mc-bud').value)]; if (b) { q('#mc-amt').value = Math.round(_num(b.budget_amount)); if (!q('#mc-name').value.trim()) q('#mc-name').value = b.description || ''; note(); } });
+      } catch { q('#mc-bud').innerHTML = '<option value="">Budget upload unavailable</option>'; }
+    },
+    onConfirm: async (ov) => {
+      const q = id => ov.querySelector(id);
+      const name = q('#mc-name').value.trim(); if (!name) throw new Error('Enter a name for the cost line');
+      const acc = q('#mc-acc').value || null;
+      const a = parseInt(q('#mc-from').value) || null, b = parseInt(q('#mc-to').value) || null;
+      const amt = parseFloat(q('#mc-amt').value);
+      const payload = { name, xero_account_id: acc, xero_account_name: acc ? (q('#mc-acc').selectedOptions[0]?.dataset.name || c?.xero_account_name || null) : null,
+        budget_amount: isNaN(amt) ? null : amt, expected_month: a, expected_month_to: a && b && b !== a ? b : null, updated_at: new Date().toISOString() };
+      if (c) await dbUpdate('mgmt_costs', c.id, payload);
+      else await dbInsert('mgmt_costs', { ...payload, farm_id: L.farm.id, season: L.season, income_id: row.id, sort_order: _costLines(row).length, created_by: getSession()?.user?.id || null });
+      toast('Saved', 'success');
+    },
+  });
+}
+// Xero transactions behind a P&L figure (income or expense account)
+async function _openXeroDrill({ name, accountId, accountName, farmId, from, to, plAmt = null, side = 'income' }) {
+  const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
+  openModal({
+    title: `${esc(name)} — Xero transactions`, wide: true, showCancel: true,
+    bodyHTML: `<div style="font-size:12px;color:var(--hint);margin-bottom:8px">${esc(accountName || '')} · ${fmtD(from)} to ${fmtD(to)}</div><div id="oi-drill">Loading from Xero…</div>`,
+    onMounted: async (ov) => {
+      const box = ov.querySelector('#oi-drill');
+      try {
+        const d = await (await apiFetch(`/.netlify/functions/xero-account-txns?farm_id=${encodeURIComponent(farmId)}&account_id=${encodeURIComponent(accountId)}&from=${from}&to=${to}&side=${side}`)).json();
+        if (!d.ok) { box.textContent = `Couldn't read Xero: ${d.error || 'unknown error'}`; return; }
+        const t = d.transactions || [];
+        const TYPES = { ACCREC: 'Sales invoice', BILL: 'Bill', CREDIT: 'Credit note', BILLCREDIT: 'Supplier credit', RECEIVE: 'Received', SPEND: 'Spent', JOURNAL: 'Journal' };
+        if (!t.length) { box.innerHTML = `<div style="color:var(--hint)">Xero returned no transactions on this account in the period${plAmt ? `, though the P&amp;L shows ${fC(plAmt)}. It may be posted another way (e.g. an overpayment or prepayment); check the account in Xero` : ''}.</div>`; return; }
+        const sum = t.reduce((a, x) => a + _num(x.amount), 0);
+        box.innerHTML = `<table class="mgmt-table"><thead><tr><th>Date</th><th>Type</th><th>Contact</th><th>Reference</th><th>Description</th><th class="num">Amount (ex GST)</th></tr></thead><tbody>
+          ${t.map(x => `<tr><td>${fmtD(x.date)}</td><td>${TYPES[x.type] || esc(x.type)}</td><td>${esc(x.contact)}</td><td>${esc(x.reference)}</td><td style="font-size:11px;color:var(--hint)">${esc(x.description)}</td><td class="num">${fC(x.amount)}</td></tr>`).join('')}
+          <tr class="mgmt-table-total"><td colspan="5">Total</td><td class="num">${fC(sum)}</td></tr>
+          ${plAmt != null && Math.abs(plAmt - sum) >= 1 ? `<tr><td colspan="5" style="color:var(--hint)">Profit &amp; Loss figure (difference ${fC(plAmt - sum)} posted another way, e.g. an overpayment)</td><td class="num">${fC(plAmt)}</td></tr>` : ''}</tbody></table>`;
+      } catch (e) { box.textContent = `Couldn't read Xero: ${e.message}`; }
+    },
+  });
+}
+
 // ── Other income: YTD budget + Xero actuals ──────────────────────────────────
 // Financial-year window for the selected month, from the farm's year start (Blackbull: October)
 function _fyWindow(farm, season, toMonth) {
@@ -1339,29 +1549,8 @@ async function _renderOther(toMonth) {
   _renderSummary(toMonth);
   const tv = cell('var', 'total'); if (tv) tv.innerHTML = mapped.length === c.rows.length ? _varSpan(Math.round(ta - tbm)) : `${_varSpan(Math.round(ta - tbm))}<div class="mgmt-fc-note">mapped lines only</div>`;
 }
-async function _openOtherDrill(r, from, to, plAmt = null) {
-  const c = _otherCtx;
-  const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
-  openModal({
-    title: `${esc(r.name)} — Xero transactions`, wide: true, showCancel: true,
-    bodyHTML: `<div style="font-size:12px;color:var(--hint);margin-bottom:8px">${esc(r.xero_account_name || '')} · ${fmtD(from)} to ${fmtD(to)}</div><div id="oi-drill">Loading from Xero…</div>`,
-    onMounted: async (ov) => {
-      const box = ov.querySelector('#oi-drill');
-      try {
-        const resp = await apiFetch(`/.netlify/functions/xero-account-txns?farm_id=${encodeURIComponent(c.farm.id)}&account_id=${encodeURIComponent(r.xero_account_id)}&from=${from}&to=${to}&side=income`);
-        const d = await resp.json();
-        if (!d.ok) { box.textContent = `Couldn't read Xero: ${d.error || 'unknown error'}`; return; }
-        const t = d.transactions || [];
-        const TYPES = { ACCREC: 'Invoice', RECEIVE: 'Received', CREDIT: 'Credit note', JOURNAL: 'Journal' };
-        if (!t.length) { box.innerHTML = `<div style="color:var(--hint)">Xero returned no invoices, receipts, credit notes or journals on this account in the period${plAmt ? `, though the P&amp;L shows ${fC(plAmt)}. It may be posted another way (e.g. an overpayment or prepayment); check the account in Xero` : ''}.</div>`; return; }
-        const sum = t.reduce((a, x) => a + _num(x.amount), 0);
-        box.innerHTML = `<table class="mgmt-table"><thead><tr><th>Date</th><th>Type</th><th>Contact</th><th>Reference</th><th>Description</th><th class="num">Amount (ex GST)</th></tr></thead><tbody>
-          ${t.map(x => `<tr><td>${fmtD(x.date)}</td><td>${TYPES[x.type] || esc(x.type)}</td><td>${esc(x.contact)}</td><td>${esc(x.reference)}</td><td style="font-size:11px;color:var(--hint)">${esc(x.description)}</td><td class="num">${fC(x.amount)}</td></tr>`).join('')}
-          <tr class="mgmt-table-total"><td colspan="5">Total</td><td class="num">${fC(sum)}</td></tr>
-          ${plAmt != null && Math.abs(plAmt - sum) >= 1 ? `<tr><td colspan="5" style="color:var(--hint)">Profit &amp; Loss figure (difference ${fC(plAmt - sum)} posted another way, e.g. an overpayment)</td><td class="num">${fC(plAmt)}</td></tr>` : ''}</tbody></table>`;
-      } catch (e) { box.textContent = `Couldn't read Xero: ${e.message}`; }
-    },
-  });
+function _openOtherDrill(r, from, to, plAmt = null) {
+  return _openXeroDrill({ name: r.name, accountId: r.xero_account_id, accountName: r.xero_account_name, farmId: _otherCtx.farm.id, from, to, plAmt, side: 'income' });
 }
 async function _openOtherMap(r) {
   const c = _otherCtx;
@@ -2477,8 +2666,8 @@ function _livestockCard(row, invoices, season) {
       <div class="mgmt-card-collapsible" ${cardCollapsed ? 'hidden' : ''}>
         <div class="mgmt-live-grid">
           <div class="mgmt-live-main">
-            <div class="mgmt-tabs">${tab('economics','Economics')}${tab('classes','Sales by class')}${tab('herd','Herd')}${tab('ytd','YTD')}</div>
-            ${panel('economics')}${panel('classes')}${panel('herd')}
+            <div class="mgmt-tabs">${tab('economics','Economics')}${tab('costs','Costs')}${tab('classes','Sales by class')}${tab('herd','Herd')}${tab('ytd','YTD')}</div>
+            ${panel('economics')}${panel('costs')}${panel('classes')}${panel('herd')}
             <div class="mgmt-tab-panel mgmt-ytd-panel" data-tab="ytd" data-ytd-income="${row.id}" data-budget="${bud.dollars}" data-schedule="${esc(JSON.stringify(row.payment_schedule||null))}" data-actual="${actualIncome}" ${activeTab!=='ytd' ? 'hidden' : ''}>
               <div class="mgmt-ytd-loading">Loading YTD…</div>
             </div>
@@ -2610,9 +2799,13 @@ function _renderLivestock(toMonth) {
             <td>Gross income</td><td class="num">${fC(budY.dollars)}</td><td class="num">${fC(budT.dollars)}</td>
             <td class="num">${fC(act.dollars)}</td><td class="num">${budT.dollars ? _varSpan(act.dollars - budT.dollars) : '—'}</td>
           </tr>
+          ${_costLines(row).length ? `<tbody data-gm="${row.id}"></tbody>` : ''}
         </tbody>
       </table>
       <div class="mgmt-live-note">Actuals are cattle sales left farm ${A.start.split('-').reverse().join('/')} – ${A.end.split('-').reverse().join('/')}. Budget to ${mLabel} counts each class in its sale month (or evenly across the year if no month is set).</div>`;
+
+    // Costs tab + gross margin (Xero actuals load asynchronously)
+    _renderCattleCosts(row, card, toMonth, { budY, budT, act, start: A.start, end: A.end });
 
     // Sales by class: budget classes + any mob with sales
     const names = [...new Set([...(row.cropTypes || []).map(ct => ct.crop_type), ...Object.keys(A.byMob)])];
@@ -3218,6 +3411,8 @@ function _css() {
     .mgmt-pill--down { background: rgba(192,57,43,.1); color: var(--mgmt-red); }
     .mgmt-info { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border); color: var(--hint); font-size: 10px; font-style: italic; font-weight: 700; font-family: Georgia, serif; cursor: help; flex-shrink: 0; }
     .mgmt-dim { color: var(--hint); }
+    .mgmt-cost-tools { display: flex; gap: 8px; padding: 10px 12px 12px; }
+    .mgmt-cost-table td:first-child { white-space: nowrap; }
     @media (max-width: 900px) { .mgmt-card-header { flex-wrap: wrap !important; } .mgmt-card-header > div:first-child { width: auto; flex: 1; } .mgmt-lastc { display: none; } }
     .mgmt-sum-table tbody tr[data-go] { cursor: pointer; }
     .mgmt-sum-table tbody tr[data-go]:hover td { background-color: var(--mgmt-row-alt); }

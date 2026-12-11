@@ -142,7 +142,10 @@ exports.handler = async (event) => {
 
   const params      = event.queryStringParameters || {};
   const farmId      = params.farm_id;
-  const income      = params.side === 'income';   // sales invoices + money received instead of bills + spend
+  // side=income or side=expense: every document type that can post to the account, valued from that
+  // side (income positive for income accounts, cost positive for expense accounts). No side: legacy bills + spend.
+  const side        = params.side === 'income' || params.side === 'expense' ? params.side : null;
+  const income      = !!side;
   let   accountId   = params.account_id   || '';
   const fromDate    = params.from;
   const toDate      = params.to;
@@ -258,9 +261,9 @@ exports.handler = async (event) => {
       };
 
       if (income) {
-        // Income: everything that hits the account on the P&L — sales invoices (less credit notes),
-        // receive-money bank transactions (with or without a contact) and manual journals.
-        // Paged (100 per page) so line items are included and nothing is cut off.
+        // Every document that posts to the P&L account, paged (100 per page) so line items are included.
+        // Each line is valued debit-positive (d) from the account's point of view, then shown as
+        // cost (d) on an expense account or income (−d) on an income account.
         const [fy, fm, fd] = fromDate.split('-').map(Number);
         const [ty, tm, td] = toDate.split('-').map(Number);
         const where = `Date >= DateTime(${fy},${fm},${fd}) && Date <= DateTime(${ty},${tm},${td})`;
@@ -278,23 +281,37 @@ exports.handler = async (event) => {
           return out;
         };
         const safe = async (label, fn) => { try { await fn(); } catch (e) { console.warn(`[xero-account-txns] ${label} skipped: ${e.message}`); } };
-
+        const flip = side === 'income' ? -1 : 1;
+        // debit direction of a line amount, by document type
+        const DEBIT = { ACCPAY: 1, ACCREC: -1, ACCPAYCREDIT: -1, ACCRECCREDIT: 1, SPEND: 1, RECEIVE: -1 };
+        const LABEL = { ACCPAY: 'BILL', ACCREC: 'ACCREC', ACCPAYCREDIT: 'BILLCREDIT', ACCRECCREDIT: 'CREDIT', SPEND: 'SPEND', RECEIVE: 'RECEIVE' };
+        const addDoc = (doc, type) => {
+          const dir = DEBIT[type]; if (!dir) return;
+          const date = parseXeroDate(doc.Date);
+          if (!date || date < fromDate || date > toDate) return;
+          const contact = doc.Contact?.Name || '';
+          const ref = doc.Reference || doc.InvoiceNumber || doc.CreditNoteNumber || '';
+          const inclusive = (doc.LineAmountTypes || '').toUpperCase() === 'INCLUSIVE';
+          for (const line of (doc.LineItems || [])) {
+            if (line.AccountID !== accountId && line.AccountCode !== accountCode) continue;
+            const net = (parseFloat(line.LineAmount) || 0) - (inclusive ? (parseFloat(line.TaxAmount) || 0) : 0);   // ex-GST, as the P&L
+            const amount = dir * net * flip;
+            if (!amount) continue;
+            transactions.push({ date, type: LABEL[type], contact, reference: ref, description: line.Description || '',
+                                debit: amount > 0 ? amount : 0, credit: amount < 0 ? -amount : 0, amount });
+          }
+        };
         await safe('invoices', async () => {
-          // Type in the where clause: Xero ignores the Type parameter when a where clause is given
-          const invs = await paged('Invoices', { Statuses: 'AUTHORISED,PAID', where: `${where} && Type == "ACCREC"`, unitdp: '4' }, 'Invoices');
-          for (const inv of invs.filter(i => i.Type === 'ACCREC')) extractLines(inv, 'ACCREC', 'Date', 'Contact');
+          const invs = await paged('Invoices', { Statuses: 'AUTHORISED,PAID', where, unitdp: '4' }, 'Invoices');
+          invs.forEach(inv => addDoc(inv, inv.Type));
         });
         await safe('credit notes', async () => {
-          const cns = await paged('CreditNotes', { where: `${where} && Type == "ACCRECCREDIT" && (Status == "AUTHORISED" || Status == "PAID")` }, 'CreditNotes');
-          const before = transactions.length;
-          for (const cn of cns.filter(c => c.Type === 'ACCRECCREDIT')) extractLines(cn, 'CREDIT', 'Date', 'Contact');
-          for (let i = before; i < transactions.length; i++) {   // credit notes reduce income
-            const t = transactions[i]; t.amount = -t.amount; t.debit = t.amount > 0 ? t.amount : 0; t.credit = t.amount < 0 ? -t.amount : 0;
-          }
+          const cns = await paged('CreditNotes', { where: `${where} && (Status == "AUTHORISED" || Status == "PAID")` }, 'CreditNotes');
+          cns.forEach(cn => addDoc(cn, cn.Type));
         });
-        await safe('bank receipts', async () => {
-          const bts = await paged('BankTransactions', { where: `${where} && Type == "RECEIVE" && Status == "AUTHORISED"` }, 'BankTransactions');
-          for (const bt of bts.filter(b => b.Type === 'RECEIVE')) extractLines(bt, 'RECEIVE', 'Date', 'Contact');
+        await safe('bank transactions', async () => {
+          const bts = await paged('BankTransactions', { where: `${where} && Status == "AUTHORISED"` }, 'BankTransactions');
+          bts.forEach(bt => addDoc(bt, bt.Type));   // SPEND / RECEIVE (transfers have other types and are skipped)
         });
         await safe('manual journals', async () => {
           const mjs = await paged('ManualJournals', { where: `${where} && Status == "POSTED"` }, 'ManualJournals');
@@ -303,7 +320,7 @@ exports.handler = async (event) => {
             if (!date || date < fromDate || date > toDate) continue;
             for (const line of (mj.JournalLines || [])) {
               if (line.AccountID !== accountId && line.AccountCode !== accountCode) continue;
-              const amount = -(parseFloat(line.LineAmount) || 0);   // credits to an income account are income
+              const amount = (parseFloat(line.LineAmount) || 0) * flip;   // journal lines are debit-positive
               if (!amount) continue;
               transactions.push({ date, type: 'JOURNAL', contact: '', reference: mj.Narration || '', description: line.Description || mj.Narration || '',
                                   debit: amount > 0 ? amount : 0, credit: amount < 0 ? -amount : 0, amount });
