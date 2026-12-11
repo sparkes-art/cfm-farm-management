@@ -64,7 +64,7 @@ const MODULE_LOADERS = {
     return { mount: m.mountBudget, unmount: m.unmountBudget };
   },
   'management-report': async () => {
-    const m = await import('../modules/management-report/management-report.js?v=1797200000000');
+    const m = await import('../modules/management-report/management-report.js?v=1797210000000');
     return { mount: m.mountManagementReport, unmount: m.unmountManagementReport };
   },
   'monthly-report': async () => {

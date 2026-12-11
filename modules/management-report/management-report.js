@@ -1420,11 +1420,20 @@ function _renderCarried(toMonth) {
     const sh = _saleShareTo(l.ct, toMonth);
     t.budget += budget; t.sales += l.sales; t.left += l.price != null ? left * l.price : 0;
     t.btd += sh != null ? budget * sh : 0;
-    if (sh != null) { t.varOk = true; t.vari += l.sales - budget * sh; }
+    if (sh != null) {
+      t.varOk = true; t.vari += l.sales - budget * sh;
+      if (l.price != null) { t.vVol += (l.sold - l.units * sh) * l.price; t.vPrice += l.sales - l.sold * l.price; t.vUnits += l.sold - l.units * sh; }
+    }
     t.sold += l.sold; t.leftU += left; t.units = t.units == null ? l.unit : (t.units === l.unit ? t.units : '');
     return t;
-  }, { budget: 0, sales: 0, left: 0, btd: 0, vari: 0, varOk: false, sold: 0, leftU: 0, units: null });
+  }, { budget: 0, sales: 0, left: 0, btd: 0, vari: 0, varOk: false, vVol: 0, vPrice: 0, vUnits: 0, sold: 0, leftU: 0, units: null });
   const sub = txt => `<div class="mgmt-co-sub">${txt}</div>`;
+  // Variance split: volume (units vs budget units to date, at budget price) + price (avg vs budget price, on units sold)
+  const sgn = (v, f) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${f(Math.abs(v))}`;
+  const vcol = v => Math.round(v) > 0 ? 'var(--mgmt-green)' : Math.round(v) < 0 ? 'var(--mgmt-red, #b91c1c)' : 'var(--hint)';
+  const varCell = (total, vol, volU, price, perU, unit) => `${_varSpan(Math.round(total))}
+    <div class="mgmt-co-sub">Volume <span style="color:${vcol(vol)}">${sgn(Math.round(vol), fC)}</span>${volU != null ? ` (${sgn(volU, x => fN(x, 1))} ${esc(unit)})` : ''}</div>
+    <div class="mgmt-co-sub">Price <span style="color:${vcol(price)}">${sgn(Math.round(price), fC)}</span>${perU != null ? ` (${sgn(perU, x => fC(x, 2))}/${esc(unit)})` : ''}</div>`;
 
   el.innerHTML = lines.length ? `
     <div>
@@ -1437,9 +1446,7 @@ function _renderCarried(toMonth) {
           <th class="num">Budget to ${mon}</th>
           <th class="num">Sales to ${mon}</th>
           <th class="num">Variance</th>
-          <th class="num">Avg $/unit</th>
           <th class="num">Still to sell</th>
-          <th>Expected</th>
         </tr></thead>
         <tbody>
           ${lines.map(l => {
@@ -1457,22 +1464,19 @@ function _renderCarried(toMonth) {
               <td class="num">${fN(l.units, 1)} ${esc(l.unit)}</td>
               <td class="num" style="color:var(--mgmt-amber)">${fC(budget)}${l.price != null ? sub(`@ ${fC(l.price, 2)}/${esc(l.unit)}`) : ''}</td>
               <td class="num">${btd != null ? fC(btd) : '—'}${btd != null && l.price ? sub(`${fN(btd / l.price, 1)} ${esc(l.unit)}`) : ''}</td>
-              <td class="num" title="${esc(l.invoices.join(', '))}"><span style="color:var(--mgmt-green);font-weight:600">${l.sales ? fC(l.sales) : '—'}</span>${l.sold ? sub(`${fN(l.sold, 1)} ${esc(l.unit)} sold`) : ''}${l.shared ? sub('shared by on-hand units') : ''}</td>
-              <td class="num">${btd != null ? _varSpan(Math.round(l.sales - btd)) : '—'}</td>
-              <td class="num">${avg != null ? fC(avg, 2) : '—'}</td>
+              <td class="num" title="${esc(l.invoices.join(', '))}"><span style="color:var(--mgmt-green);font-weight:600">${l.sales ? fC(l.sales) : '—'}</span>${l.sold ? sub(`${fN(l.sold, 1)} ${esc(l.unit)} sold`) : ''}${avg != null ? sub(`@ ${fC(avg, 2)}/${esc(l.unit)}`) : ''}${l.shared ? sub('shared by on-hand units') : ''}</td>
+              <td class="num">${btd == null ? '—' : l.price == null ? _varSpan(Math.round(l.sales - btd))
+                : varCell(l.sales - btd, (l.sold - l.units * sh) * l.price, l.sold - l.units * sh, l.sales - l.sold * l.price, avg != null ? avg - l.price : null, l.unit)}</td>
               <td class="num">${l.price != null ? fC(left * l.price) : '—'}${sub(`${fN(left, 1)} ${esc(l.unit)}`)}</td>
-              <td style="white-space:nowrap">${_salePeriodLabel(l.ct)}</td>
             </tr>`;
           }).join('')}
           <tr class="mgmt-table-total">
             <td colspan="3">Total</td>
             <td class="num" style="color:var(--mgmt-amber)">${fC(tot.budget)}</td>
             <td class="num">${fC(tot.btd)}</td>
-            <td class="num"><span style="color:var(--mgmt-green)">${fC(tot.sales)}</span>${tot.units && tot.sold ? sub(`${fN(tot.sold, 1)} ${esc(tot.units)} sold`) : ''}</td>
-            <td class="num">${tot.varOk ? _varSpan(Math.round(tot.vari)) : '—'}</td>
-            <td class="num"></td>
+            <td class="num"><span style="color:var(--mgmt-green)">${fC(tot.sales)}</span>${tot.units && tot.sold ? sub(`${fN(tot.sold, 1)} ${esc(tot.units)} sold`) + sub(`@ ${fC(tot.sales / tot.sold, 2)}/${esc(tot.units)}`) : ''}</td>
+            <td class="num">${tot.varOk ? varCell(tot.vari, tot.vVol, tot.units ? tot.vUnits : null, tot.vPrice, tot.units && tot.sold ? tot.vPrice / tot.sold : null, tot.units || '') : '—'}</td>
             <td class="num">${fC(tot.left)}${tot.units ? sub(`${fN(tot.leftU, 1)} ${esc(tot.units)}`) : ''}</td>
-            <td></td>
           </tr>
         </tbody>
       </table>
