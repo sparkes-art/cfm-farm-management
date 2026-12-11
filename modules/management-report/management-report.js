@@ -1135,7 +1135,7 @@ function _otherTable(rows, write) {
             <td class="num" data-oi-ytdb="${r.id}">—</td>
             <td class="num" data-oi-act="${r.id}">${r.xero_account_id ? '<span class="mgmt-oi-wait">…</span>' : '—'}</td>
             <td class="num" data-oi-var="${r.id}">—</td>
-            <td style="font-size:11px">${r.xero_account_id ? esc(r.xero_account_name || 'Mapped') : '<span style="color:var(--hint)">Not mapped</span>'}${write ? ` <button class="mgmt-row-btn" data-oi-map="${r.id}">${r.xero_account_id ? 'Change' : 'Map'}</button>` : ''}</td>
+            <td style="font-size:11px">${r.xero_account_id ? esc(_accName(r.xero_account_name) || 'Mapped') : '<span style="color:var(--hint)">Not mapped</span>'}${write ? ` <button class="mgmt-row-btn" data-oi-map="${r.id}">${r.xero_account_id ? 'Change' : 'Map'}</button>` : ''}</td>
             ${write ? `<td class="actions">
               <button class="mgmt-row-btn" data-edit-income="${r.id}">Edit</button>
               <button class="mgmt-row-btn mgmt-row-btn--red" data-delete-income="${r.id}">&times;</button>
@@ -1279,6 +1279,8 @@ function _renderSummary(toMonth) {
 }
 
 // ── Cattle costs: lines mapped to Xero accounts, budget vs Xero P&L, gross margin ─────────
+// Xero account name without its code ("308.001 · Animal Health" → "Animal Health")
+const _accName = n => String(n || '').replace(/^[\w.\-]+\s+·\s+/, '');
 function _costLines(row) { return (_live?.costs || []).filter(c => c.income_id === row.id); }
 function _costShareTo(c, toMonth) {
   const sh = _schedShare(c, toMonth);            // month-by-month budget (from the budget sheet)
@@ -1321,7 +1323,7 @@ async function _renderCattleCosts(row, card, toMonth, S) {
     return `<tr>
       <td style="font-weight:600">${esc(c.name)}${(() => { let sc = c.payment_schedule; if (typeof sc === 'string') { try { sc = JSON.parse(sc); } catch { sc = null; } }
         const ms = sc?.length ? sc.map(x => x.month) : _salePeriod(c); return ms.length ? `<div class="mgmt-co-sub">${ms.length > 3 ? `${_MONTHS[ms[0] - 1]}–${_MONTHS[ms[ms.length - 1] - 1]}` : ms.map(m => _MONTHS[m - 1]).join(', ')}</div>` : ''; })()}</td>
-      <td style="font-size:11px;color:var(--hint)">${c.xero_account_id ? esc(c.xero_account_name || 'Mapped') : '<span style="color:var(--mgmt-amber)">Not mapped</span>'}</td>
+      <td style="font-size:11px;color:var(--hint)">${c.xero_account_id ? esc(_accName(c.xero_account_name) || 'Mapped') : '<span style="color:var(--mgmt-amber)">Not mapped</span>'}</td>
       <td class="num">${c.budget_amount != null ? fC(bud(c)) : '—'}</td>
       <td class="num">${c.budget_amount != null ? fC(btd(c)) : '—'}</td>
       <td class="num" data-cost-act="${c.id}">${a}</td>
