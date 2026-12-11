@@ -10,7 +10,7 @@
 import { dbSelect, dbInsert, dbUpdate, uploadFile, subscribeTable } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, getActiveSeason, getSession, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast } from '../../js/ui.js?v=1794969436166';
-import { buildReportData, monthLabel, monthShort, seasonMonths } from './report-data.js?v=1797130000000';
+import { buildReportData, monthLabel, monthShort, seasonMonths } from './report-data.js?v=1797140000000';
 import { renderPages, printDocument, PAGE_CSS } from './report-pages.js?v=1797130000000';
 
 const SECTIONS = [

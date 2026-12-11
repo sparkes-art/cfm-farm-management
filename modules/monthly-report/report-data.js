@@ -87,7 +87,8 @@ async function fetchAll(farm, season, month) {
     ...seasonCons.map(c => c.commodity_id).filter(Boolean),
   ])];
   if (commIds.length) {
-    prices = await safe(dbSelect('market_prices', `commodity_id=in.(${commIds.join(',')})&price_date=gte.${pStart}&price_date=lte.${mEnd}&select=commodity_id,region,price_per_unit,price_date,unit,grade&order=price_date.asc&limit=5000`));
+    prices = (await _allPrices(commIds, pStart, mEnd, 'commodity_id,region,price_per_unit,price_date,unit,grade'))
+      .sort((a, b) => a.price_date < b.price_date ? -1 : a.price_date > b.price_date ? 1 : 0);
   }
   return { planEntries, sessions: sesInSeason, rows, mgmtIncome, mgmtTypes, contracts, invoices, obs, overrides, averages,
     extractionSites, meterReads, waterAccounts, waterUsage, stockItems, stockMoves, deliveryCosts, agroReports, commodities, prices,
@@ -156,6 +157,19 @@ function water(D, month) {
 }
 
 // ── Cropping ───────────────────────────────────────────────────────────────
+// Supabase returns at most 1,000 rows per request: page through one commodity at a time
+async function _allPrices(ids, from, to, select) {
+  const out = [];
+  await Promise.all(ids.map(async id => {
+    for (let off = 0; off < 50000; off += 1000) {
+      const page = await dbSelect('market_prices', `commodity_id=eq.${id}&price_date=gte.${from}&price_date=lte.${to}&select=${select}&order=price_date.asc,id.asc&limit=1000&offset=${off}`).catch(() => []);
+      out.push(...page);
+      if (page.length < 1000) break;
+    }
+  }));
+  return out;
+}
+
 function plantedBy(D, end) {
   const out = {};
   D.rows.filter(r => r.row_date && r.row_date <= end).forEach(r => {

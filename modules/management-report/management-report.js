@@ -99,7 +99,7 @@ async function _render(container) {
   const carryoverRows = incomeWithTypes.filter(r => r.section === 'carryover');
 
   // ── Crop plan forecast (plan where not planted, actual where planted, less area taken out) ──
-  _plan = await _loadPlanForecast(farm, season);
+  _plan = await _loadPlanForecast(farm, season, farmingRows.map(r => r.name));
   // For shared crop types (e.g. Cotton Dryland under both Cotton Lint and Cotton Seed), the Monthly
   // Report reforecast is entered in the main product's unit: keep every crop type row + its price
   _plan.ctAll = cropTypeRows.map(ct => ({ ...ct, _price: _num(incomeRows.find(i => i.id === ct.income_id)?.budget_price) }));
@@ -2335,7 +2335,7 @@ function _renderLivestock(toMonth) {
 //   planted lines count at planted ha under the crop actually planted (closed planting sessions),
 //   unplanted lines at plan ha, less area taken out; active permanent stands at their ha.
 // Yield: latest Monthly Report reforecast for the crop where set, else budget yield.
-async function _loadPlanForecast(farm, season) {
+async function _loadPlanForecast(farm, season, names = []) {
   const out = { byType: new Map(), unbudgeted: [], reforecast: {} };
   const seasonOf = l => (l || '').match(/\d{4}-\d{2,4}/)?.[0] || '';
   const [entries, stands, sessions, reports] = await Promise.all([
@@ -2345,7 +2345,7 @@ async function _loadPlanForecast(farm, season) {
     dbSelect('monthly_reports', `farm_id=eq.${farm.id}&season=eq.${season}&select=report_month,content&order=report_month.desc&limit=1`).catch(() => []),
   ]);
   out.reforecast = reports[0]?.content?.cropping?.reforecasts || {};
-  out.market = await _loadMarketBasis(farm, season);
+  out.market = await _loadMarketBasis(farm, season, null, names);
   const ses = sessions.filter(s => seasonOf(s.season_label) === season && !s.is_replant);   // replants never add planted ha
   let rows = [];
   for (let i = 0; i < ses.length; i += 60) {
@@ -2408,14 +2408,27 @@ function _rowForecast(row) {
 // Per commodity: this season's forward contracts (volume, average price) and the average of
 // the daily market price over the 30 days to today (the farm's cotton region where set, else the
 // region with most prices; this season's crop year where the feed quotes one).
-async function _loadMarketBasis(farm, season, asOf = null) {
+// Supabase returns at most 1,000 rows per request: page through one commodity at a time
+async function _allPrices(ids, from, to, select) {
+  const out = [];
+  await Promise.all(ids.map(async id => {
+    for (let off = 0; off < 50000; off += 1000) {
+      const page = await dbSelect('market_prices', `commodity_id=eq.${id}&price_date=gte.${from}&price_date=lte.${to}&select=${select}&order=price_date.asc,id.asc&limit=1000&offset=${off}`).catch(() => []);
+      out.push(...page);
+      if (page.length < 1000) break;
+    }
+  }));
+  return out;
+}
+async function _loadMarketBasis(farm, season, asOf = null, names = null) {
   const end = asOf || new Date().toISOString().slice(0, 10);
   const from = new Date(new Date(end + 'T00:00:00Z').getTime() - 30 * 864e5).toISOString().slice(0, 10);
   const harvestYr = String(parseInt(season.slice(0, 4)) + 1);
-  const comms = getCommodities();
+  const want = names ? new Set(names.map(_norm)) : null;
+  const comms = getCommodities().filter(c => !want || want.has(_norm(c.name)));
   const [cons, prices] = await Promise.all([
     dbSelect('forward_contracts', `farm_id=eq.${farm.id}&crop_year=eq.${encodeURIComponent(season)}&select=*`).catch(() => []),
-    comms.length ? dbSelect('market_prices', `commodity_id=in.(${comms.map(c => c.id).join(',')})&price_date=gte.${from}&price_date=lte.${end}&select=commodity_id,region,grade,price_per_unit,price_date&limit=5000`).catch(() => []) : [],
+    _allPrices(comms.map(c => c.id), from, end, 'commodity_id,region,grade,price_per_unit,price_date'),
   ]);
   const out = {};
   const pref = farm.settings?.cottonRegion;
