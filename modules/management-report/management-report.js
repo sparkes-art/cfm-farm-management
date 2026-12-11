@@ -1360,6 +1360,26 @@ function _carriedLines() {
   }));
 }
 
+// Sale period of a carried over line: months from expected_month to expected_month_to (wrapping)
+function _salePeriod(ct) {
+  const a = ct?.expected_month; if (!a) return [];
+  const b = ct.expected_month_to || a;
+  const out = []; let m = a;
+  for (let i = 0; i < 12; i++) { out.push(m); if (m === b) break; m = m % 12 + 1; }
+  return out;
+}
+function _salePeriodLabel(ct) {
+  const ms = _salePeriod(ct);
+  if (!ms.length) return '—';
+  if (ms.length === 1) return monthName(ms[0]);
+  return `${monthName(ms[0])}–${monthName(ms[ms.length - 1])} <span style="color:var(--hint);font-size:11px">${ms.length} mo</span>`;
+}
+// Share of the line's budget due by the end of toMonth (season Jul–Jun, as the YTD selector)
+function _saleShareTo(ct, toMonth) {
+  const ms = _salePeriod(ct); if (!ms.length) return null;
+  const toIdx = _SEASON_MONTHS.indexOf(toMonth);
+  return ms.filter(m => _SEASON_MONTHS.indexOf(m) <= toIdx).length / ms.length;
+}
 function _renderCarried(toMonth) {
   if (!_carried?.el) return;
   const { el, invoices, season, write } = _carried;
@@ -1391,19 +1411,22 @@ function _renderCarried(toMonth) {
   const tot = lines.reduce((t, l) => {
     const budget = l.units && l.price != null ? l.units * l.price : 0;
     const left = Math.max(0, l.units - l.sold);
+    const sh = _saleShareTo(l.ct, toMonth);
     t.budget += budget; t.sales += l.sales; t.left += l.price != null ? left * l.price : 0;
+    t.btd += sh != null ? budget * sh : 0;
     return t;
-  }, { budget: 0, sales: 0, left: 0 });
+  }, { budget: 0, sales: 0, left: 0, btd: 0 });
 
   el.innerHTML = lines.length ? `
     <div class="mgmt-card mgmt-card--carryover" style="overflow-x:auto">
-      <table class="mgmt-table" style="min-width:980px">
+      <table class="mgmt-table" style="min-width:1080px">
         <thead><tr>
           <th>Crop type</th>
           <th>Crop year</th>
           <th class="num">On hand</th>
           <th class="num">Budget $/unit</th>
           <th class="num">Budget $</th>
+          <th class="num">Budget to ${mon}</th>
           <th class="num">Sold to ${mon}</th>
           <th class="num">Sales to ${mon}</th>
           <th class="num">Avg $/unit</th>
@@ -1426,12 +1449,13 @@ function _renderCarried(toMonth) {
               <td class="num">${fN(l.units, 1)} ${esc(l.unit)}</td>
               <td class="num">${l.price != null ? fC(l.price, 2) : '—'}</td>
               <td class="num" style="color:var(--mgmt-amber)">${fC(budget)}</td>
+              <td class="num">${(() => { const sh = _saleShareTo(l.ct, toMonth); return sh != null && budget != null ? fC(budget * sh) : '—'; })()}</td>
               <td class="num">${l.sold ? `${fN(l.sold, 1)} ${esc(l.unit)}` : '—'}</td>
               <td class="num" style="color:var(--mgmt-green);font-weight:600" title="${esc(l.invoices.join(', '))}">${l.sales ? fC(l.sales) : '—'}${l.shared ? '<div style="font-size:10px;color:var(--hint);font-weight:400">shared by on-hand units</div>' : ''}</td>
               <td class="num">${avg != null ? fC(avg, 2) : '—'}</td>
               <td class="num">${fN(left, 1)} ${esc(l.unit)}</td>
               <td class="num">${l.price != null ? fC(left * l.price) : '—'}</td>
-              <td>${l.ct.expected_month ? monthName(l.ct.expected_month) : '—'}</td>
+              <td style="white-space:nowrap">${_salePeriodLabel(l.ct)}</td>
               ${write ? `<td class="actions" style="white-space:nowrap">
                 <button class="mgmt-row-btn" data-carried-edit="${l.id}">Edit</button>
                 <button class="mgmt-row-btn mgmt-row-btn--red" data-carried-del="${l.id}" title="Delete line">&times;</button>
@@ -1441,6 +1465,7 @@ function _renderCarried(toMonth) {
           <tr class="mgmt-table-total">
             <td colspan="4">Total</td>
             <td class="num" style="color:var(--mgmt-amber)">${fC(tot.budget)}</td>
+            <td class="num">${fC(tot.btd)}</td>
             <td class="num"></td>
             <td class="num" style="color:var(--mgmt-green)">${fC(tot.sales)}</td>
             <td class="num"></td>
@@ -1521,9 +1546,16 @@ function _openCarriedLineModal(line) {
           </div>
           <div class="mgmt-form-row">
             <div class="mgmt-form-group">
-              <label>Expected sale month</label>
-              <select id="co-month" class="mgmt-input"><option value="">— Select —</option>${_MONTHS.map((m, i) => `<option value="${i + 1}" ${line?.ct.expected_month === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>
+              <label>Sales from</label>
+              <select id="co-month" class="mgmt-input"><option value="">— Select —</option>${_SEASON_MONTHS.map(m => `<option value="${m}" ${line?.ct.expected_month === m ? 'selected' : ''}>${_MONTHS[m - 1]}</option>`).join('')}</select>
             </div>
+            <div class="mgmt-form-group">
+              <label>Sales to (optional)</label>
+              <select id="co-month-to" class="mgmt-input"><option value="">Same month</option>${_SEASON_MONTHS.map(m => `<option value="${m}" ${line?.ct.expected_month_to === m && line?.ct.expected_month_to !== line?.ct.expected_month ? 'selected' : ''}>${_MONTHS[m - 1]}</option>`).join('')}</select>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--hint);margin:-4px 0 10px" id="co-period-note"></div>
+          <div class="mgmt-form-row">
             <div class="mgmt-form-group">
               <label>Notes (optional)</label>
               <input id="co-notes" type="text" class="mgmt-input" value="${esc(line?.ct.notes || '')}">
@@ -1546,6 +1578,18 @@ function _openCarriedLineModal(line) {
   const close = () => { _modal?.remove(); _modal = null; };
   q('#co-cancel').onclick = close;
   q('.mgmt-modal-close').onclick = close;
+
+  // Sale period note: budget spread evenly over the months
+  const periodNote = () => {
+    const a = parseInt(q('#co-month').value) || null, b = parseInt(q('#co-month-to').value) || null;
+    const ms = _salePeriod({ expected_month: a, expected_month_to: b });
+    const units = parseFloat(q('#co-units').value), unit = q('#co-unit').value;
+    q('#co-period-note').textContent = ms.length > 1
+      ? `Budget spread evenly over ${ms.length} months (${_MONTHS[ms[0] - 1]}–${_MONTHS[ms[ms.length - 1] - 1]})${units > 0 ? `: ${fN(units / ms.length, 1)} ${unit} a month` : ''}.`
+      : ms.length ? `All budgeted in ${_MONTHS[ms[0] - 1]}. Pick a "Sales to" month to spread it over several months.` : '';
+  };
+  ['#co-month', '#co-month-to', '#co-units', '#co-unit'].forEach(id => q(id).addEventListener('input', periodNote));
+  periodNote();
 
   // Unit follows the commodity when adding
   q('#co-type').addEventListener('change', () => {
@@ -1581,6 +1625,8 @@ function _openCarriedLineModal(line) {
         budget_units: units, price_override: isNaN(price) ? null : price,
         expected_month: parseInt(q('#co-month').value) || null,
         notes: q('#co-notes').value.trim() || null,
+        ...((() => { const a = parseInt(q('#co-month').value) || null, b = parseInt(q('#co-month-to').value) || null;
+                     return (b && a && b !== a) || line?.ct.expected_month_to ? { expected_month_to: a && b && b !== a ? b : null } : {}; })()),
         updated_at: new Date().toISOString(),
       };
       if (isEdit) {
@@ -1597,7 +1643,8 @@ function _openCarriedLineModal(line) {
     } catch (e) {
       btn.disabled = false;
       const m = String(e.message || '');
-      if (m.includes('crop_year')) toast('Run migration 039 in Supabase first (adds crop year)', 'error');
+      if (m.includes('expected_month_to')) toast('Run migration 043 in Supabase first (adds the sale period)', 'error');
+      else if (m.includes('crop_year')) toast('Run migration 039 in Supabase first (adds crop year)', 'error');
       else if (m.includes('duplicate') || m.includes('23505')) toast(`${t.name} is already a carried over line. Edit that line instead.`, 'error');
       else toast('Save failed: ' + m.slice(0, 120), 'error');
     }
