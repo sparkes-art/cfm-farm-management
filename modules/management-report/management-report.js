@@ -80,10 +80,12 @@ async function _render(container) {
   }));
 
   const farmingRows   = incomeWithTypes.filter(r => r.section === 'farming');
+  const otherRows     = incomeWithTypes.filter(r => r.section === 'other');
+  const carryoverRows = incomeWithTypes.filter(r => r.section === 'carryover');
 
   // Livestock ledger (herd numbers + sales by mob) — only when a livestock line exists
   let liveItems = [], liveMoves = [];
-  const [liveComments, liveProfiles] = farmingRows.length ? await Promise.all([
+  const [liveComments, liveProfiles] = (farmingRows.length || otherRows.length || carryoverRows.length) ? await Promise.all([
     dbSelect('management_comments', `farm_id=eq.${farm.id}&season=eq.${season}&row_key=like.income:*&select=*&order=created_at.desc`).catch(() => []),
     dbSelect('user_profiles', 'select=id,full_name&limit=500').catch(() => []),
   ]) : [[], []];
@@ -95,8 +97,6 @@ async function _render(container) {
       ).catch(() => []);
     }
   }
-  const otherRows     = incomeWithTypes.filter(r => r.section === 'other');
-  const carryoverRows = incomeWithTypes.filter(r => r.section === 'carryover');
 
   // ── Crop plan forecast (plan where not planted, actual where planted, less area taken out) ──
   _plan = await _loadPlanForecast(farm, season, farmingRows.map(r => r.name));
@@ -201,7 +201,10 @@ async function _render(container) {
         <div class="mgmt-carryover-note">
           Prior-season crop on hand at the start of this season. Sales are picked up from invoices for that crop year and are kept out of farming income.
         </div>
-        <div id="mgmt-carried"></div>
+        <div class="mgmt-card mgmt-card--carryover mgmt-card--live"><div class="mgmt-live-grid mgmt-live-grid--narrow">
+          <div class="mgmt-live-main" id="mgmt-carried" style="overflow-x:auto"></div>
+          <aside class="mgmt-live-comments" data-live-comments="group-carryover"></aside>
+        </div></div>
       </div>
 
     </div>
@@ -1042,7 +1045,7 @@ function _otherTable(rows, write) {
     return r.expected_month ? monthName(r.expected_month) : 'Spread';
   };
   return `
-    <div class="mgmt-card">
+    <div class="mgmt-card mgmt-card--live"><div class="mgmt-live-grid mgmt-live-grid--narrow"><div class="mgmt-live-main" style="overflow-x:auto">
       <table class="mgmt-table mgmt-oi-table">
         <thead><tr>
           <th>Item</th>
@@ -1052,7 +1055,6 @@ function _otherTable(rows, write) {
           <th class="num">YTD actual (Xero)</th>
           <th class="num">Variance</th>
           <th>Xero account</th>
-          <th>Notes</th>
           ${write ? '<th></th>' : ''}
         </tr></thead>
         <tbody>
@@ -1064,7 +1066,6 @@ function _otherTable(rows, write) {
             <td class="num" data-oi-act="${r.id}">${r.xero_account_id ? '<span class="mgmt-oi-wait">…</span>' : '—'}</td>
             <td class="num" data-oi-var="${r.id}">—</td>
             <td style="font-size:11px">${r.xero_account_id ? esc(r.xero_account_name || 'Mapped') : '<span style="color:var(--hint)">Not mapped</span>'}${write ? ` <button class="mgmt-row-btn" data-oi-map="${r.id}">${r.xero_account_id ? 'Change' : 'Map'}</button>` : ''}</td>
-            <td style="color:var(--hint);font-size:11px">${esc(r.notes || '')}</td>
             ${write ? `<td class="actions">
               <button class="mgmt-row-btn" data-edit-income="${r.id}">Edit</button>
               <button class="mgmt-row-btn mgmt-row-btn--red" data-delete-income="${r.id}">&times;</button>
@@ -1077,12 +1078,12 @@ function _otherTable(rows, write) {
             <td class="num" data-oi-ytdb="total">—</td>
             <td class="num" data-oi-act="total">—</td>
             <td class="num" data-oi-var="total">—</td>
-            <td colspan="${write ? 3 : 2}"></td>
+            <td colspan="${write ? 2 : 1}"></td>
           </tr>
         </tbody>
       </table>
       <div class="mgmt-live-note" data-oi-note>YTD actual is each line's mapped Xero income account on the Profit &amp; Loss (accrual, ex-GST) from the start of the farm's financial year to the end of the selected month. Click an actual to see the Xero transactions behind it.</div>
-    </div>`;
+    </div><aside class="mgmt-live-comments" data-live-comments="group-other"></aside></div></div>`;
 }
 
 // ── Other income: YTD budget + Xero actuals ──────────────────────────────────
@@ -1419,8 +1420,8 @@ function _renderCarried(toMonth) {
   }, { budget: 0, sales: 0, left: 0, btd: 0 });
 
   el.innerHTML = lines.length ? `
-    <div class="mgmt-card mgmt-card--carryover" style="overflow-x:auto">
-      <table class="mgmt-table" style="min-width:1080px">
+    <div>
+      <table class="mgmt-table mgmt-co-table">
         <thead><tr>
           <th>Crop type</th>
           <th>Crop year</th>
@@ -1434,7 +1435,6 @@ function _renderCarried(toMonth) {
           <th class="num">Still to sell</th>
           <th class="num">Still to sell $</th>
           <th>Expected</th>
-          ${write ? '<th></th>' : ''}
         </tr></thead>
         <tbody>
           ${lines.map(l => {
@@ -1443,7 +1443,7 @@ function _renderCarried(toMonth) {
             const avg = l.sold ? l.sales / l.sold : null;
             return `<tr>
               <td>
-                <div style="font-weight:600">${esc(l.cropType)}</div>
+                <div style="font-weight:600">${esc(l.cropType)}${write ? ` <span class="mgmt-inline-actions"><button class="mgmt-row-btn" data-carried-edit="${l.id}">Edit</button><button class="mgmt-row-btn mgmt-row-btn--red" data-carried-del="${l.id}" title="Delete line">&times;</button></span>` : ''}</div>
                 <div style="font-size:11px;color:var(--hint)">${esc(l.commodity)}${l.linked ? '' : ' · <span style="color:var(--mgmt-amber)">not linked to a crop type, edit to link</span>'}</div>
               </td>
               <td>${esc(l.cropYear)}</td>
@@ -1457,10 +1457,6 @@ function _renderCarried(toMonth) {
               <td class="num">${fN(left, 1)} ${esc(l.unit)}</td>
               <td class="num">${l.price != null ? fC(left * l.price) : '—'}</td>
               <td style="white-space:nowrap">${_salePeriodLabel(l.ct)}</td>
-              ${write ? `<td class="actions" style="white-space:nowrap">
-                <button class="mgmt-row-btn" data-carried-edit="${l.id}">Edit</button>
-                <button class="mgmt-row-btn mgmt-row-btn--red" data-carried-del="${l.id}" title="Delete line">&times;</button>
-              </td>` : ''}
             </tr>`;
           }).join('')}
           <tr class="mgmt-table-total">
@@ -1472,7 +1468,7 @@ function _renderCarried(toMonth) {
             <td class="num"></td>
             <td class="num"></td>
             <td class="num">${fC(tot.left)}</td>
-            <td colspan="${write ? 2 : 1}"></td>
+            <td></td>
           </tr>
         </tbody>
       </table>
@@ -3144,6 +3140,9 @@ function _css() {
     .mgmt-card--live .mgmt-live-note { padding: 6px 12px 8px; font-size: 10.5px; }
     .mgmt-live-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 40%); }
     .mgmt-live-main { min-width: 0; }
+    .mgmt-live-grid--narrow { grid-template-columns: minmax(0, 1fr) minmax(280px, 26%); }
+    .mgmt-co-table td.num, .mgmt-oi-table td.num { white-space: nowrap; }
+    @media (max-width: 1100px) { .mgmt-live-grid, .mgmt-live-grid--narrow { grid-template-columns: 1fr; } .mgmt-live-comments { border-left: 0; border-top: 1px solid var(--border); } }
     .mgmt-live-comments { border-left: 1px solid var(--border); background: var(--page-bg, #f7f9fb); display: flex; flex-direction: column; max-height: 460px; min-width: 0; }
     .mgmt-lc-head { padding: 8px 12px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--hint); border-bottom: 1px solid var(--border); }
     .mgmt-lc-head span { margin-left: 4px; color: var(--ink-mid, #44546a); }
