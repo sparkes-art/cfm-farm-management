@@ -1350,9 +1350,11 @@ async function _renderCattleCosts(row, card, toMonth, S) {
     return;
   }
   let totA = 0, totTm = 0;
+  const actBy = {};
   lines.forEach(c => {
     if (!c.xero_account_id) return;
     const a = res.accounts.filter(x => x.accountID === c.xero_account_id).reduce((t, x) => t + _num(x.amount), 0);
+    actBy[c.id] = a;
     totA += a; totTm += btd(c);
     const el = cell('act', c.id);
     if (el) { el.innerHTML = `<button class="mgmt-oi-act" title="Show Xero transactions">${fC(a)}</button>`;
@@ -1368,8 +1370,17 @@ async function _renderCattleCosts(row, card, toMonth, S) {
     const per = (v, n) => n ? fC(v / n) : '—';
     // Unmapped lines have no Xero actual, so they're left out of the variances (marked *)
     const star = mapped.length < lines.length ? `<span title="Variance covers the ${mapped.length} of ${lines.length} cost lines mapped to Xero">*</span>` : '';
+    // One row per cost line with a budget or spend (nil lines left out to keep it short)
+    const costRow = c => {
+      const a = actBy[c.id], hasA = a != null;
+      return `<tr><td class="mgmt-table-label">${esc(c.name)}</td><td class="num">${c.budget_amount != null ? fC(bud(c)) : '—'}</td><td class="num">${c.budget_amount != null ? fC(btd(c)) : '—'}</td>
+        <td class="num">${hasA ? fC(a) : '<span class="mgmt-dim" title="Not mapped to a Xero account">—</span>'}</td><td class="num">${hasA && c.budget_amount != null ? _varSpan(Math.round(btd(c) - a)) : '—'}</td></tr>`;
+    };
+    const shown = lines.filter(c => bud(c) || actBy[c.id]);
     gmBody.innerHTML = `
-      <tr><td class="mgmt-table-label">Less direct costs</td><td class="num">${fC(totB)}</td><td class="num">${fC(totT)}</td><td class="num" style="font-weight:600">${fC(totA)}</td><td class="num">${_varSpan(Math.round(totTm - totA))}${star}</td></tr>
+      <tr class="mgmt-table-group"><td colspan="5">Direct costs</td></tr>
+      ${shown.map(costRow).join('')}
+      <tr><td class="mgmt-table-label" style="font-weight:600">Less direct costs</td><td class="num">${fC(totB)}</td><td class="num">${fC(totT)}</td><td class="num" style="font-weight:600">${fC(totA)}</td><td class="num">${_varSpan(Math.round(totTm - totA))}${star}</td></tr>
       <tr class="mgmt-table-total"><td>Gross margin</td><td class="num">${fC(gmY)}</td><td class="num">${fC(gmT)}</td><td class="num">${fC(gmA)}</td><td class="num">${_varSpan(Math.round((S.act.dollars - S.budT.dollars) + (totTm - totA)))}${star}</td></tr>
       <tr><td class="mgmt-table-label">Gross margin $/hd sold</td><td class="num">${per(gmY, S.budY.head)}</td><td class="num">${per(gmT, S.budT.head)}</td><td class="num" style="font-weight:600">${per(gmA, S.act.head)}</td><td class="num">—</td></tr>`;
   }
