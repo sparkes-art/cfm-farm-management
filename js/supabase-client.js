@@ -64,6 +64,15 @@ export function logout() {
   _emit(null);
 }
 
+// ── Calls to the app's own Netlify functions ────────────────────────────────
+// Sends the signed-in user's token so the function can check who is asking
+// (every Xero, admin and document-reading function refuses calls without it).
+export function apiFetch(url, opts = {}) {
+  const headers = new Headers(opts.headers || {});
+  if (_session?.access_token) headers.set('Authorization', `Bearer ${_session.access_token}`);
+  return fetch(url, { ...opts, headers });
+}
+
 // ── Generic REST helpers ─────────────────────────────────────────────────────
 function _headers(extra = {}) {
   if (!_session) throw new Error('Not authenticated');

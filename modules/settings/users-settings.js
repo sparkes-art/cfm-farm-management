@@ -1,7 +1,7 @@
 // modules/settings/users-settings.js
 // User management — list, add, edit, deactivate
 
-import { dbSelect } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, apiFetch } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, getFarms } from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal, qs, formatDate } from '../../js/ui.js?v=1794969436166';
 
@@ -204,7 +204,7 @@ function _addUserModal(container) {
       if (!name || !email) throw new Error('Please enter a name and email address');
 
       // Create user + profile via admin function (bypasses RLS)
-      const res = await fetch('/api/auth-admin', {
+      const res = await apiFetch('/api/auth-admin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -274,7 +274,7 @@ async function _editUserModal(user, container) {
       const farmAccess = _gatherFarmAccess(modal);
 
       // Route through auth-admin Netlify function — direct PATCH is blocked by RLS
-      const res = await fetch('/api/auth-admin', {
+      const res = await apiFetch('/api/auth-admin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -300,7 +300,7 @@ async function _editUserModal(user, container) {
       const display = qs('#new-pw-display');
 
       try {
-        const res = await fetch('/api/auth-admin', {
+        const res = await apiFetch('/api/auth-admin', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'reset_password', user_id: user.id, password: newPw }),

@@ -1,7 +1,7 @@
 // modules/outputs/outputs.js
 // Outputs module — Dashboard, Contracts, Market Prices, Invoices
 
-import { dbSelect, dbInsert, dbUpdate, dbDelete, dbUpsert, subscribeTable } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, dbInsert, dbUpdate, dbDelete, dbUpsert, subscribeTable, apiFetch } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, getSession, canWrite, getActiveSeason, getSeasons, getRole } from '../../js/app-state.js?v=1794969436166';
 import {
   toast, openModal, formatCurrency, formatDate,
@@ -1539,7 +1539,7 @@ async function _mountAdminView(container) {
         btn.disabled = true; btn.textContent = 'Pushing…';
         try {
           const session = getSession();
-          const res = await fetch('/api/xero-push', {
+          const res = await apiFetch('/api/xero-push', {
             method: 'POST', headers: {'Content-Type':'application/json','Authorization':`Bearer ${session?.access_token}`},
             body: JSON.stringify({ invoice_id: id }),
           });

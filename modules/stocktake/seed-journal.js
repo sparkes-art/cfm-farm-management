@@ -17,7 +17,7 @@
 // Journals live in stock_journals (migration 037). Account codes are saved per
 // farm in farms.settings.seedJournal.
 
-import { dbSelect, dbInsert, dbUpdate, dbDelete, getSession } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, dbInsert, dbUpdate, dbDelete, getSession, apiFetch } from '../../js/supabase-client.js?v=1794969436166';
 import { canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal } from '../../js/ui.js?v=1794969436166';
 import { downloadJournalPdf } from './seed-journal-pdf.js?v=1794969436166';
@@ -242,7 +242,7 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
   };
 
   try {
-    const r = await fetch(`/api/xero-accounts?farm_id=${encodeURIComponent(farm.id)}`);
+    const r = await apiFetch(`/api/xero-accounts?farm_id=${encodeURIComponent(farm.id)}`);
     const d = await r.json();
     if (d?.ok && Array.isArray(d.accounts)) xeroAccounts = d.accounts.filter(a => a.Status !== 'ARCHIVED' && a.Code);
   } catch { /* Xero not connected — free-text codes */ }
@@ -636,7 +636,7 @@ export async function openSeedJournal({ farm, items, period, session, onChange }
       await saveDraft();
       ids = await writeAdjustments();
       if (ids.length) await dbUpdate('stock_journals', existing.id, { adjustment_movement_ids: ids });
-      const res = await fetch('/api/xero-push-journal', {
+      const res = await apiFetch('/api/xero-push-journal', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ journal_id: existing.id, user_id: getSession()?.user?.id || null }),
       });

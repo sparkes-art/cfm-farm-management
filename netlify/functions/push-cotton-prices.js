@@ -74,7 +74,7 @@ exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') return { statusCode: 405, headers: CORS, body: 'Method not allowed' };
 
   const apiKey = event.headers['x-api-key'] || event.headers['X-Api-Key'];
-  if (apiKey !== COTTON_PRICES_API_KEY) {
+  if (!COTTON_PRICES_API_KEY || apiKey !== COTTON_PRICES_API_KEY) {
     return { statusCode: 401, headers: CORS, body: JSON.stringify({ error: 'Unauthorized' }) };
   }
 

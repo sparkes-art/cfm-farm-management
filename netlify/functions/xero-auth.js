@@ -3,8 +3,10 @@
 // GET /api/xero-auth?action=connect&farm_id=xxx  → redirects to Xero
 // GET /api/xero-auth?action=callback&code=xxx&state=xxx → exchanges code for tokens
 
-const XERO_CLIENT_ID = process.env.XERO_CLIENT_ID || 'E4E1BDEA8DFF417C88007214BD95EA61';
-const XERO_CLIENT_SECRET = process.env.XERO_CLIENT_SECRET || 'bj8psa31mt2LZzb5xoi0SO3xwE-S-Vithy7S1PSbEPzUbrzL';
+const { requireUser, authFail, signState, readState, WRITE_ROLES } = require('./lib/auth');
+// Xero app credentials come only from Netlify environment variables
+const XERO_CLIENT_ID = process.env.XERO_CLIENT_ID;
+const XERO_CLIENT_SECRET = process.env.XERO_CLIENT_SECRET;
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const BASE_URL = 'https://profound-tiramisu-8b956e.netlify.app';
@@ -43,13 +45,22 @@ const sb = async (method, path, body = null) => {
 exports.handler = async (event) => {
   const params = event.queryStringParameters || {};
   const action = params.action;
+  const JSONH = { 'Content-Type': 'application/json' };
+  if (!XERO_CLIENT_ID || !XERO_CLIENT_SECRET) return { statusCode: 500, headers: JSONH, body: JSON.stringify({ error: 'Xero is not configured on the server (XERO_CLIENT_ID / XERO_CLIENT_SECRET)' }) };
+
+  // Every action except the Xero callback needs a signed-in admin or operational user with access to the farm.
+  // The callback is protected by the signed, 15-minute state created by 'connect'.
+  if (action !== 'callback') {
+    try { await requireUser(event, { farmId: params.farm_id || null, roles: WRITE_ROLES }); }
+    catch (e) { return authFail(e); }
+  }
 
   // Step 1: Redirect user to Xero login
   if (action === 'connect') {
     const farmId = params.farm_id;
     if (!farmId) return { statusCode: 400, body: 'Missing farm_id' };
 
-    const state = Buffer.from(JSON.stringify({ farm_id: farmId, ts: Date.now() })).toString('base64');
+    const state = signState({ farm_id: farmId });
     const authUrl = new URL('https://login.xero.com/identity/connect/authorize');
     authUrl.searchParams.set('response_type', 'code');
     authUrl.searchParams.set('client_id', XERO_CLIENT_ID);
@@ -57,14 +68,8 @@ exports.handler = async (event) => {
     authUrl.searchParams.set('scope', SCOPES);
     authUrl.searchParams.set('state', state);
 
-    console.log('Xero auth URL:', authUrl.toString());
-    console.log('Client ID:', XERO_CLIENT_ID ? XERO_CLIENT_ID.slice(0,8) + '...' : 'MISSING');
-    console.log('Redirect URI:', REDIRECT_URI);
-    return {
-      statusCode: 302,
-      headers: { Location: authUrl.toString() },
-      body: '',
-    };
+    // The app fetches this (signed in) and then sends the browser to Xero
+    return { statusCode: 200, headers: JSONH, body: JSON.stringify({ url: authUrl.toString() }) };
   }
 
   // Step 2: Exchange code for tokens (called from callback page)
@@ -75,8 +80,8 @@ exports.handler = async (event) => {
     if (!code || !state) return { statusCode: 400, body: JSON.stringify({ error: 'Missing code or state' }) };
 
     let stateData;
-    try { stateData = JSON.parse(Buffer.from(state, 'base64').toString()); }
-    catch { return { statusCode: 400, body: JSON.stringify({ error: 'Invalid state' }) }; }
+    try { stateData = readState(state); }
+    catch (e) { return { statusCode: 400, headers: JSONH, body: JSON.stringify({ error: e.message || 'Invalid state' }) }; }
 
     const farmId = stateData.farm_id;
 

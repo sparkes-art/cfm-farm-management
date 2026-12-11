@@ -1,7 +1,7 @@
 // modules/outputs/invoices.js
 // Full invoice management — contract sales, cash sales, line items, deductions
 
-import { dbSelect, dbInsert, dbUpdate, dbDelete, subscribeTable } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, dbInsert, dbUpdate, dbDelete, subscribeTable, apiFetch } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, getSession, canWrite, getActiveSeason } from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal, formatCurrency, formatDate, commodityBadge, statusBadge, qs, currentSeason, formatNumber } from '../../js/ui.js?v=1794969436166';
 import { getCommodities, loadCommodities } from '../../js/commodities.js?v=1794969436166';
@@ -498,7 +498,7 @@ function _renderTable(container) {
       btn.textContent = 'Pushing...';
       btn.disabled = true;
       try {
-        const res = await fetch('/api/xero-push', {
+        const res = await apiFetch('/api/xero-push', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ invoice_id: inv.id, farm_id: inv.farm_id }),
@@ -710,7 +710,7 @@ async function _callExtractAPI(file, farm, documentType) {
     });
   }
 
-  const res = await fetch('/api/extract-rcti', {
+  const res = await apiFetch('/api/extract-rcti', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -853,7 +853,7 @@ function _showRCTIReview(data, extractionId, examplesUsed, batchDiv, parentModal
       const totalQA = data.quality_premiums_discounts.reduce((s, q) => s + (q.total_amount || 0), 0);
       if (totalQA !== 0) addBatchLine(batchDiv, { description: 'Quality adjustment', amount: totalQA, type: 'income', line_type: 'qa' }, 'income');
     }
-    if (extractionId) fetch('/api/extract-rcti', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    if (extractionId) apiFetch('/api/extract-rcti', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ farm_id: farm.id, save_example: true, extraction_id: extractionId, correction: corrected }) }).catch(() => {});
     recalcBatch(batchDiv);
     overlay.remove();
@@ -1757,7 +1757,7 @@ export async function openInvoiceForm(container, existing = null, defaultSaleTyp
           quality_premiums_discounts: firstLine.qa ? [{ description: 'Quality adjustment', total_amount: firstLine.qa }] : [],
           net_payment: firstLine.gross + (firstLine.qa || 0),
         });
-        fetch('/api/extract-rcti', {
+        apiFetch('/api/extract-rcti', {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ farm_id: farm.id, save_example: true, extraction_id: modal._extractionId, correction: corrected })
         })
@@ -2172,7 +2172,7 @@ export async function openLivestockForm(container, existing = null) {
             gross: line.gross,
           };
         });
-        fetch('/api/extract-livestock', {
+        apiFetch('/api/extract-livestock', {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ farm_id: farm.id, save_example: true, extraction_id: modal._lsExtractionId,
             correction: { agent_name: agent, sale_date: date, sale_location: location, lots: correctedLots }
@@ -2273,7 +2273,7 @@ async function _callExtractLivestockAPI(file, farm) {
     });
   }
 
-  const res = await fetch('/api/extract-livestock', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  const res = await apiFetch('/api/extract-livestock', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
     const text = await res.text();

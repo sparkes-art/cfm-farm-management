@@ -1,4 +1,4 @@
-import { dbSelect, dbUpdate } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, dbUpdate, apiFetch } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, getFarms, setActiveFarm } from '../../js/app-state.js?v=1794969436166';
 import { toast, qs, formatDate } from '../../js/ui.js?v=1794969436166';
 import { loadCommodities, getCropTypes } from '../../js/commodities.js?v=1794969436166';
@@ -542,13 +542,13 @@ async function _loadXeroStatus(farm) {
           </div>
           <div style="display:flex;gap:8px;margin-left:auto">
             <button class="btn btn-danger btn-sm" id="xero-disconnect-btn">Disconnect</button>
-            <a href="/api/xero-auth?action=connect&farm_id=${farm.id}" class="btn btn-secondary btn-sm">Reconnect</a>
+            <button class="btn btn-secondary btn-sm" data-xero-connect>Reconnect</button>
           </div>
         </div>`;
       wrap.querySelector('#xero-disconnect-btn').onclick = async () => {
         if (!confirm('Disconnect Xero from this farm? You can reconnect at any time.')) return;
         try {
-          const r = await fetch('/api/xero-auth?action=disconnect&farm_id=' + encodeURIComponent(farm.id));
+          const r = await apiFetch('/api/xero-auth?action=disconnect&farm_id=' + encodeURIComponent(farm.id));
           const d = await r.json();
           if (d.success) { toast('Xero disconnected'); _loadXeroStatus(farm, wrap); }
           else toast('Disconnect failed: ' + (d.error || 'unknown error'), 'error');
@@ -562,9 +562,19 @@ async function _loadXeroStatus(farm) {
             <p style="font-size:var(--text-sm);color:var(--muted)">Not connected to Xero</p>
             <p style="font-size:var(--text-xs);color:var(--hint)">Connect to push invoices directly from CFM</p>
           </div>
-          <a href="/api/xero-auth?action=connect&farm_id=${farm.id}" class="btn btn-primary btn-sm" style="margin-left:auto">Connect Xero</a>
+          <button class="btn btn-primary btn-sm" style="margin-left:auto" data-xero-connect>Connect Xero</button>
         </div>`;
     }
+    // Start the Xero connection as the signed-in user, then go to Xero's login
+    wrap.querySelector('[data-xero-connect]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget; btn.disabled = true;
+      try {
+        const r = await apiFetch('/api/xero-auth?action=connect&farm_id=' + encodeURIComponent(farm.id));
+        const d = await r.json();
+        if (!r.ok || !d.url) throw new Error(d.error || 'Could not start the Xero connection');
+        window.location.href = d.url;
+      } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+    });
   } catch {
     wrap.innerHTML = '<p style="font-size:var(--text-sm);color:var(--muted);padding:8px 0">Could not load Xero status</p>';
   }

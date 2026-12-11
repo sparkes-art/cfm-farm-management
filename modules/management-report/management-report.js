@@ -3,7 +3,7 @@
 // Farming Income · Other Income · Carried Over Income (below the line)
 // All income configured manually via "Add" buttons — no budget import dependency.
 
-import { dbSelect, dbInsert, dbUpdate, dbDelete, subscribeTable } from '../../js/supabase-client.js';
+import { dbSelect, dbInsert, dbUpdate, dbDelete, subscribeTable, apiFetch } from '../../js/supabase-client.js';
 import { getActiveFarm, getActiveSeason, getSession, canWrite } from '../../js/app-state.js';
 import { formatCurrency, formatNumber, qs, toast, openModal } from '../../js/ui.js';
 import {
@@ -1310,7 +1310,7 @@ async function _renderOther(toMonth) {
   if (!res) {
     mapped.forEach(r => { const el = cell('act', r.id); if (el) el.innerHTML = '<span class="mgmt-oi-wait">…</span>'; });
     try {
-      const resp = await fetch(`/api/xero-income?farm_id=${encodeURIComponent(c.farm.id)}&from=${from}&to=${to}`);
+      const resp = await apiFetch(`/api/xero-income?farm_id=${encodeURIComponent(c.farm.id)}&from=${from}&to=${to}`);
       res = await resp.json();
     } catch (e) { res = { ok: false, error: e.message }; }
     if (res.ok) _xeroIncomeCache[key] = res;
@@ -1348,7 +1348,7 @@ async function _openOtherDrill(r, from, to, plAmt = null) {
     onMounted: async (ov) => {
       const box = ov.querySelector('#oi-drill');
       try {
-        const resp = await fetch(`/.netlify/functions/xero-account-txns?farm_id=${encodeURIComponent(c.farm.id)}&account_id=${encodeURIComponent(r.xero_account_id)}&from=${from}&to=${to}&side=income`);
+        const resp = await apiFetch(`/.netlify/functions/xero-account-txns?farm_id=${encodeURIComponent(c.farm.id)}&account_id=${encodeURIComponent(r.xero_account_id)}&from=${from}&to=${to}&side=income`);
         const d = await resp.json();
         if (!d.ok) { box.textContent = `Couldn't read Xero: ${d.error || 'unknown error'}`; return; }
         const t = d.transactions || [];
@@ -1372,7 +1372,7 @@ async function _openOtherMap(r) {
     onMounted: async (ov) => {
       const box = ov.querySelector('#oi-map');
       try {
-        const resp = await fetch(`/.netlify/functions/xero-accounts?farm_id=${encodeURIComponent(c.farm.id)}`);
+        const resp = await apiFetch(`/.netlify/functions/xero-accounts?farm_id=${encodeURIComponent(c.farm.id)}`);
         const d = await resp.json();
         if (!d.ok) { box.textContent = `Couldn't load Xero accounts: ${d.error || 'unknown error'}. Check the Xero connection in Farm Settings.`; return; }
         const inc = (d.accounts || []).filter(a => a.Status !== 'ARCHIVED' && /REVENUE|SALES|OTHERINCOME/i.test(a.Type || ''));

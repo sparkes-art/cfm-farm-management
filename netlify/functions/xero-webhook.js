@@ -76,7 +76,9 @@ exports.handler = async (event) => {
   }
 
   // Verify Xero webhook signature
-  if (XERO_WEBHOOK_KEY) {
+  // Refuse everything unless the webhook key is configured: unsigned calls must never be trusted
+  if (!XERO_WEBHOOK_KEY) { console.error('XERO_WEBHOOK_KEY not set — rejecting webhook'); return { statusCode: 401, body: '' }; }
+  {
     const signature = event.headers['x-xero-signature'];
     const hmac = crypto.createHmac('sha256', XERO_WEBHOOK_KEY)
       .update(event.body || '')

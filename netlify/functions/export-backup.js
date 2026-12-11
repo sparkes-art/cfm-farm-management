@@ -1,11 +1,12 @@
 // netlify/functions/export-backup.js
 // Generates Excel backup of all CFM data, returns as base64 for Power Automate → SharePoint
 // GET /api/export-backup
-// Header: x-api-key: cfm-backup-2026
+// Header: x-api-key: <BACKUP_API_KEY from Netlify environment>
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const BACKUP_API_KEY = 'cfm-backup-2026';
+// Key lives only in the Netlify environment (the old key was in the public repo and must not be reused)
+const BACKUP_API_KEY = process.env.BACKUP_API_KEY;
 
 const sb = async (path) => {
   const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
@@ -100,7 +101,7 @@ exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers };
 
   const apiKey = event.headers['x-api-key'] || event.headers['authorization'];
-  if (apiKey !== BACKUP_API_KEY) return { statusCode: 401, headers, body: JSON.stringify({ error: 'Unauthorised' }) };
+  if (!BACKUP_API_KEY || apiKey !== BACKUP_API_KEY) return { statusCode: 401, headers, body: JSON.stringify({ error: 'Unauthorised' }) };
 
   const farmId = event.queryStringParameters?.farm_id;
 

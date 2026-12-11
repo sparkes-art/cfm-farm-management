@@ -5,7 +5,7 @@
 // Revenue actuals from CFM invoices; cost actuals from Xero P&L.
 // Line-level comments per row + month, tracked by user and timestamp.
 
-import { dbSelect, dbInsert, dbUpsert, dbDeleteWhere } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, dbInsert, dbUpsert, dbDeleteWhere, apiFetch } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, getActiveSeason, getSession, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { formatCurrency, formatNumber, formatDate, qs, toast } from '../../js/ui.js?v=1794969436166';
 
@@ -1862,7 +1862,7 @@ window._mgmtXeroMapping = async function(farmId, season) {
   try {
     // Fetch Xero chart of accounts + existing mappings + budget cost lines in parallel
     const [xeroRes, mappingsArr, costsArr] = await Promise.all([
-      fetch('/.netlify/functions/xero-accounts?farm_id=' + encodeURIComponent(farmId)),
+      apiFetch('/.netlify/functions/xero-accounts?farm_id=' + encodeURIComponent(farmId)),
       dbSelect('xero_account_mappings', 'farm_id=eq.' + farmId + '&season=eq.' + encodeURIComponent(season) + '&select=*').catch(() => []),
       dbSelect('budget_costs', 'farm_id=eq.' + farmId + '&financial_year=eq.' + encodeURIComponent(season) + '&select=*').catch(() => []),
     ]);

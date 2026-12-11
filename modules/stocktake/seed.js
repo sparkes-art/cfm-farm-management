@@ -36,7 +36,7 @@
 // stocktake_counts
 //   system_qty / physical_qty / variance (generated)
 
-import { dbSelect, dbInsert, dbUpdate, dbDelete, dbDeleteWhere, getSession, dbStorageUpload } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, dbInsert, dbUpdate, dbDelete, dbDeleteWhere, getSession, dbStorageUpload, apiFetch } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, canWrite } from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal, qs } from '../../js/ui.js?v=1794969436166';
 import { loadCommodities, getCommodities } from '../../js/commodities.js?v=1794969436166';
@@ -764,7 +764,7 @@ async function _loadXeroCheck(wrap, farm, asAt, systemValue, eomJournal) {
 
   let d;
   try {
-    const r = await fetch(`/api/xero-account-balance?farm_id=${encodeURIComponent(farm.id)}&code=${encodeURIComponent(code)}&date=${asAt}`);
+    const r = await apiFetch(`/api/xero-account-balance?farm_id=${encodeURIComponent(farm.id)}&code=${encodeURIComponent(code)}&date=${asAt}`);
     d = await r.json();
   } catch (e) { d = { ok: false, error: e.message }; }
   if (!d?.ok) {

@@ -1,9 +1,17 @@
 // netlify/functions/extract-contract.js
 // Receives a base64 PDF, sends to Claude API, returns extracted contract fields
 
+const { requireUser, authFail, READ_ROLES, WRITE_ROLES } = require('./lib/auth');
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
 
 exports.handler = async (event) => {
+  // Signed-in CFM users only (write access, and access to the farm asked for)
+  if (event.httpMethod !== 'OPTIONS') {
+    let _farm = (event.queryStringParameters || {}).farm_id || null;
+    if (!_farm && event.body) { try { const b = JSON.parse(event.body); _farm = b.farm_id || b.farmId || null; } catch { /* not JSON */ } }
+    try { event._cfmAuth = await requireUser(event, { farmId: _farm, roles: WRITE_ROLES }); }
+    catch (e) { return authFail(e, { 'Access-Control-Allow-Origin': '*' }); }
+  }
   const headers = {
     'Access-Control-Allow-Origin': '*',
     'Content-Type': 'application/json',

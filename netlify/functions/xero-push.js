@@ -1,6 +1,7 @@
 // netlify/functions/xero-push.js
 // Pushes a CFM invoice to Xero as a draft ACCREC invoice
 
+const { requireUser, authFail, READ_ROLES, WRITE_ROLES } = require('./lib/auth');
 const XERO_CLIENT_ID = process.env.XERO_CLIENT_ID;
 const XERO_CLIENT_SECRET = process.env.XERO_CLIENT_SECRET;
 const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -93,6 +94,13 @@ async function findOrCreateContact(accessToken, tenantId, buyerName) {
 }
 
 exports.handler = async (event) => {
+  // Signed-in CFM users only (write access, and access to the farm asked for)
+  if (event.httpMethod !== 'OPTIONS') {
+    let _farm = (event.queryStringParameters || {}).farm_id || null;
+    if (!_farm && event.body) { try { const b = JSON.parse(event.body); _farm = b.farm_id || b.farmId || null; } catch { /* not JSON */ } }
+    try { event._cfmAuth = await requireUser(event, { farmId: _farm, roles: WRITE_ROLES }); }
+    catch (e) { return authFail(e, { 'Access-Control-Allow-Origin': '*' }); }
+  }
   const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' };
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers };
   if (event.httpMethod !== 'POST') return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method not allowed' }) };

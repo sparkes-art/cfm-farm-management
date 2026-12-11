@@ -1,4 +1,5 @@
 // netlify/functions/extract-rcti.js
+const { requireUser, authFail, READ_ROLES, WRITE_ROLES } = require('./lib/auth');
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -21,6 +22,13 @@ async function sb(path, opts = {}) {
 }
 
 exports.handler = async (event) => {
+  // Signed-in CFM users only (write access, and access to the farm asked for)
+  if (event.httpMethod !== 'OPTIONS') {
+    let _farm = (event.queryStringParameters || {}).farm_id || null;
+    if (!_farm && event.body) { try { const b = JSON.parse(event.body); _farm = b.farm_id || b.farmId || null; } catch { /* not JSON */ } }
+    try { event._cfmAuth = await requireUser(event, { farmId: _farm, roles: WRITE_ROLES }); }
+    catch (e) { return authFail(e, { 'Access-Control-Allow-Origin': '*' }); }
+  }
   if (event.httpMethod === 'OPTIONS') return { statusCode: 200, headers };
   if (event.httpMethod !== 'POST') return { statusCode: 405, headers, body: JSON.stringify({ error: 'Method not allowed' }) };
   if (!ANTHROPIC_API_KEY) return { statusCode: 500, headers, body: JSON.stringify({ error: 'API key not configured' }) };

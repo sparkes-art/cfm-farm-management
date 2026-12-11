@@ -1,7 +1,7 @@
 // modules/outputs/contracts.js
 // Forward Contracts — list, add, edit, delete, PDF AI extraction
 
-import { dbSelect, dbInsert, dbUpdate, dbDelete, subscribeTable, uploadFile } from '../../js/supabase-client.js?v=1794969436166';
+import { dbSelect, dbInsert, dbUpdate, dbDelete, subscribeTable, uploadFile, apiFetch } from '../../js/supabase-client.js?v=1794969436166';
 import { getActiveFarm, getSession, canWrite, getActiveSeason, getSeasons } from '../../js/app-state.js?v=1794969436166';
 import { toast, openModal, formatCurrency, formatNumber, formatDate, qs, setContent, currentSeason } from '../../js/ui.js?v=1794969436166';
 import { loadCommodities, getCommodities, getCropTypes, commodityOptions, isLivestock, commoditySelectHTML, initCommoditySelect } from '../../js/commodities.js?v=1794969436166';
@@ -907,7 +907,7 @@ async function _extractFromPDF(overlay) {
     statusEl.textContent = 'Extracting contract details with AI…';
 
     // Call via Netlify function (API key stays server-side)
-    const response = await fetch('/api/extract-contract', {
+    const response = await apiFetch('/api/extract-contract', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pdf_base64: base64 }),

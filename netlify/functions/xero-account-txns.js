@@ -12,6 +12,7 @@
 //
 // One Xero org per farm — token keyed to farm_id, no cross-farm access.
 
+const { requireUser, authFail, READ_ROLES, WRITE_ROLES } = require('./lib/auth');
 const XERO_CLIENT_ID          = process.env.XERO_CLIENT_ID;
 const XERO_CLIENT_SECRET      = process.env.XERO_CLIENT_SECRET;
 const SUPABASE_URL             = process.env.SUPABASE_URL;
@@ -121,6 +122,13 @@ async function xeroGet(url, accessToken, tenantId, retries = 3, onUnauthorized =
 
 // ── Handler ───────────────────────────────────────────────────────────────────
 exports.handler = async (event) => {
+  // Signed-in CFM users only (finance read access, and access to the farm asked for)
+  if (event.httpMethod !== 'OPTIONS') {
+    let _farm = (event.queryStringParameters || {}).farm_id || null;
+    if (!_farm && event.body) { try { const b = JSON.parse(event.body); _farm = b.farm_id || b.farmId || null; } catch { /* not JSON */ } }
+    try { event._cfmAuth = await requireUser(event, { farmId: _farm, roles: READ_ROLES }); }
+    catch (e) { return authFail(e, { 'Access-Control-Allow-Origin': '*' }); }
+  }
   const headers = {
     'Content-Type':                'application/json',
     'Access-Control-Allow-Origin': '*',
